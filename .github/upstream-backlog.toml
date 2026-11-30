@@ -37,8 +37,8 @@ schema_version = 1
 # the submodule pin, and the validator fails if this drifts from it.
 [watermark]
 pinned = "62c7f1f5af183ac3317b418a2bda226d57428097"
-upstream = "4f5be9939bd6d016758f021aa91f44440171ef2d"
-commits_behind = 141
+upstream = "8f9252413a71008ed3aa3ecb466be2ae492e3352"
+commits_behind = 145
 
 # ---------------------------------------------------------------------------
 # Port items, in upstream ancestry order (oldest first). The port workflow
@@ -597,3 +597,15 @@ reason = "Upstream README and TEST-PLAN.md documentation edits only"
 [[not_applicable]]
 upstream = ["e64b558810f1df34deb0caf9f4454e272649353d", "4f5be9939bd6d016758f021aa91f44440171ef2d"]
 reason = "Upstream CI clang-format tooling changes only"
+
+[[not_applicable]]
+upstream = ["39a98d04313e565dba5ab20119a28a69cdfb1559", "5095a9588797d43e31d0c691e8de553b1243b05e"]
+reason = "Re-arm the receive after transient socket errors in the ASIO Socket (platforms/asio only) plus its Catch2 test; the Rust port uses Tokio, not ASIO"
+
+[[not_applicable]]
+upstream = ["40ca3702e73e6c4b7e64eb7bdd77ceee9db17332"]
+reason = "Upstream CI pwsh test runner exit-code fix (C++ CI only)"
+
+[[not_applicable]]
+upstream = ["8f9252413a71008ed3aa3ecb466be2ae492e3352"]
+reason = "Controller owns the channels-changed callback under a mutex so it outlives the Link thread. The Rust engine (src/link_audio/engine.rs ChannelNotifications) already owns the callback in a mutex-guarded state inside the engine, and LinkAudio's Drop does not rely on a back-reference closure, so the use-after-destroy cannot occur"
