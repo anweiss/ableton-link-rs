@@ -109,7 +109,7 @@ windows-sys = { version = "0.61.2", features = ["Win32_Networking_WinSock", "Win
 # `cfg(all(feature = "alloc", esp_idf_comp_esp_timer_enabled))`, so dropping it
 # removes the very module this dependency is here for.
 [target.'cfg(target_os = "espidf")'.dependencies]
-esp-idf-svc = { version = "0.53", default-features = false, features = ["alloc"] }
+esp-idf-svc = { version = "0.54", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
 console-subscriber = "0.5.0"
