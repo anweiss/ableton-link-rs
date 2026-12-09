@@ -96,7 +96,7 @@ nix = { version = "0.31.3", default-features = false, features = ["socket", "fs"
 rustix = { version = "1.1.4", features = ["net", "time"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Networking_WinSock", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis"], optional = true }
+windows-sys = { version = "0.101.0", features = ["Win32_Networking_WinSock", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis"], optional = true }
 # Supplies the safe `EspTaskTimerService::now()` wrapper that `platform::clock`
 # uses instead of declaring `esp_timer_get_time` as a raw C symbol. Gated to the
 # ESP-IDF target so its build script never runs for hosted targets. Version
