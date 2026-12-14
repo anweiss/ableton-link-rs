@@ -11,7 +11,7 @@ use super::{
 
 #[cfg(test)]
 use super::{sessions::SessionId, state::ClientStartStopState, timeline::Timeline};
-use crate::link::IncomingClientState;
+use crate::link::{ClientProposal, IncomingClientState};
 
 /// Try-only audio capture and a bounded proposal queue.
 /// A non-RT consumer must validate each request and acknowledge its ticket.
@@ -66,7 +66,7 @@ impl AtomicSessionState {
 
     pub(crate) fn commit_audio_session_state_from_origin(
         &self,
-        incoming: IncomingClientState,
+        incoming: ClientProposal,
         origin: Option<super::sessions::SessionEditOrigin>,
     ) -> Result<AudioCommitTicket, AudioQueueError> {
         self.rt_handler
@@ -77,7 +77,7 @@ impl AtomicSessionState {
         &self,
     ) -> Option<(
         AudioCommitTicket,
-        IncomingClientState,
+        ClientProposal,
         Option<super::sessions::SessionEditOrigin>,
     )> {
         self.rt_handler.pending_update_from_origin()
@@ -184,6 +184,7 @@ mod tests {
                 time: Duration::zero(),
                 timestamp: Duration::zero(),
             },
+            arrangement_timeline: None,
         }
     }
 

@@ -12,7 +12,7 @@ use super::payload::{Payload, PayloadEntry};
 #[cfg(feature = "std")]
 use super::sessions::SessionId;
 #[cfg(feature = "std")]
-use super::state::StartStopState;
+use super::state::{ArrangementTimeline, StartStopState};
 #[cfg(feature = "std")]
 use super::timeline::Timeline;
 
@@ -76,6 +76,7 @@ pub struct NodeState {
     pub session_id: SessionId,
     pub timeline: Timeline,
     pub start_stop_state: StartStopState,
+    pub arrangement_timeline: Option<ArrangementTimeline>,
 }
 
 #[cfg(feature = "std")]
@@ -86,8 +87,7 @@ impl NodeState {
         NodeState {
             node_id,
             session_id,
-            timeline: Timeline::default(),
-            start_stop_state: StartStopState::default(),
+            ..Self::default()
         }
     }
 
@@ -98,9 +98,7 @@ impl NodeState {
     pub fn from_payload(node_id: NodeId, payload: &Payload) -> Self {
         let mut node_state = NodeState {
             node_id,
-            session_id: SessionId::default(),
-            timeline: Timeline::default(),
-            start_stop_state: StartStopState::default(),
+            ..Self::default()
         };
 
         for entry in &payload.entries {
@@ -113,6 +111,9 @@ impl NodeState {
                 }
                 PayloadEntry::StartStopState(ststst) => {
                     node_state.start_stop_state = *ststst;
+                }
+                PayloadEntry::ArrangementTimeline(arrangement) => {
+                    node_state.arrangement_timeline = Some(*arrangement);
                 }
                 _ => continue,
             }
