@@ -305,7 +305,7 @@ mod platform {
                     AF_INET,
                     Some(interface_changed),
                     context.cast(),
-                    false,
+                    0,
                     &mut handle,
                 )
             };
@@ -318,7 +318,7 @@ mod platform {
                     AF_INET,
                     Some(address_changed),
                     context.cast(),
-                    false,
+                    0,
                     &mut handle,
                 )
             };
