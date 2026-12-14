@@ -286,12 +286,10 @@ impl MeasurementService {
             loop {
                 let mut buf = [0; MAX_MESSAGE_SIZE];
 
-                let (amt, src) = match socket.recv_from(&mut buf).await {
-                    Ok(result) => result,
-                    Err(e) => {
-                        debug!("failed to receive from measurement socket: {}", e);
-                        break;
-                    }
+                let Some((amt, src)) =
+                    receive_measurement_datagram(&socket, || socket.try_recv_from(&mut buf)).await
+                else {
+                    break;
                 };
 
                 match message_type(&buf[..amt], src) {
@@ -358,7 +356,7 @@ async fn measure_peer_with_socket_factory(
         }
     };
     let pong_dispatch: PongDispatch = Arc::new(Mutex::new(HashMap::new()));
-    spawn_pong_dispatch(socket.clone(), pong_dispatch.clone());
+    let _dispatcher = spawn_pong_dispatch(socket.clone(), pong_dispatch.clone());
 
     measure_peer_with_socket(
         clock,
@@ -646,28 +644,51 @@ pub(crate) fn dispatch_pong(pong_dispatch: &PongDispatch, data: &[u8], src: Sock
     }
 }
 
+async fn receive_measurement_datagram(
+    socket: &UdpSocket,
+    mut receive: impl FnMut() -> io::Result<(usize, SocketAddr)>,
+) -> Option<(usize, SocketAddr)> {
+    loop {
+        match socket.readable().await.and_then(|()| receive()) {
+            Ok(datagram) => return Some(datagram),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
+            Err(error) => {
+                debug!("failed to receive from measurement socket: {}", error);
+                // An asynchronous ICMP error need not invalidate an open UDP socket.
+                if !matches!(
+                    error.kind(),
+                    io::ErrorKind::Interrupted
+                        | io::ErrorKind::ConnectionReset
+                        | io::ErrorKind::ConnectionRefused
+                ) {
+                    return None;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        }
+    }
+}
+
 /// Run the receive loop for a privately owned measurement socket, dispatching
 /// PONG messages to the measurement registered for the sending peer.
 /// `MeasurementService::listen` performs the same dispatch for the socket it
 /// shares with the ping responder.
-fn spawn_pong_dispatch(socket: Arc<UdpSocket>, pong_dispatch: PongDispatch) {
-    tokio::spawn(async move {
+fn spawn_pong_dispatch(socket: Arc<UdpSocket>, pong_dispatch: PongDispatch) -> MeasurementTasks {
+    MeasurementTasks(vec![tokio::spawn(async move {
         loop {
             let mut buf = [0; MAX_MESSAGE_SIZE];
 
-            let (amt, src) = match socket.recv_from(&mut buf).await {
-                Ok(result) => result,
-                Err(e) => {
-                    debug!("failed to receive from measurement socket: {}", e);
-                    break;
-                }
+            let Some((amt, src)) =
+                receive_measurement_datagram(&socket, || socket.try_recv_from(&mut buf)).await
+            else {
+                break;
             };
 
             if let Some(PONG) = message_type(&buf[..amt], src) {
                 dispatch_pong(&pong_dispatch, &buf[..amt], src);
             }
         }
-    });
+    })])
 }
 
 #[derive(Debug)]
@@ -759,10 +780,10 @@ impl Measurement {
         let pong_dispatch: PongDispatch = Arc::new(Mutex::new(HashMap::new()));
         let (tx_pong, rx_pong) = mpsc::channel(NUMBER_DATA_POINTS);
 
-        if let Some(endpoint) = state.measurement_endpoint {
+        let _dispatcher = state.measurement_endpoint.map(|endpoint| {
             lock(&pong_dispatch).insert(SocketAddr::V4(endpoint), tx_pong);
-            spawn_pong_dispatch(socket.clone(), pong_dispatch);
-        }
+            spawn_pong_dispatch(socket.clone(), pong_dispatch)
+        });
 
         Ok(Self::with_socket(state, clock, tx_measurement, notifier, socket, rx_pong).await)
     }
@@ -1538,6 +1559,48 @@ mod tests {
             task.abort(); let _ = task.await;
             drop(service);
         }).await.expect("route retirement must terminate the original attempt and permit same-candidate recovery");
+    }
+
+    #[tokio::test]
+    async fn measurement_receive_retries_connection_reset_and_accepts_next_datagram() {
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        sender
+            .send_to(b"pong", socket.local_addr().unwrap())
+            .await
+            .unwrap();
+        let mut buf = [0; 8];
+        let mut fail_once = true;
+        let received = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            receive_measurement_datagram(&socket, || {
+                if mem::take(&mut fail_once) {
+                    return Err(io::Error::from(io::ErrorKind::ConnectionReset));
+                }
+                socket.try_recv_from(&mut buf)
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(received, Some((4, sender.local_addr().unwrap())));
+        assert_eq!(&buf[..4], b"pong");
+    }
+
+    #[tokio::test]
+    async fn private_pong_dispatch_releases_its_socket_when_dropped() {
+        let socket = Arc::new(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap());
+        let released = Arc::downgrade(&socket);
+        let dispatch = spawn_pong_dispatch(socket, PongDispatch::default());
+        tokio::task::yield_now().await;
+        assert!(released.upgrade().is_some());
+        drop(dispatch);
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while released.upgrade().is_some() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]
