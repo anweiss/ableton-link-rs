@@ -43,6 +43,8 @@ std = [
     "dep:windows-sys",
     "dep:nix",
     "dep:rustix",
+    "dep:esp-idf-svc",
+    "dep:tracing",
     "tracing-subscriber",
     "local-ip-address",
     "if-addrs",
@@ -71,7 +73,7 @@ rand = { version = "0.10.0", default-features = false }
 tokio = { version = "1.53.3", features = ["full"], optional = true }
 thiserror = { version = "2.0.19", optional = true }
 socket2 = { version = "0.6.4", features = ["all"], optional = true }
-tracing = "0.1.37"
+tracing = { version = "0.1.37", optional = true }
 tracing-subscriber = { version = "0.3.17", optional = true }
 hex = { version = "0.4.3", default-features = false, features = ["alloc"] }
 chrono = { version = "0.4.39", default-features = false, features = ["alloc"] }
@@ -89,7 +91,7 @@ optional = true
 [target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dependencies]
 socket-pktinfo = { version = "0.4.1", optional = true }
 
-[target.'cfg(unix)'.dependencies]
+[target.'cfg(all(unix, not(target_os = "espidf")))'.dev-dependencies]
 termios = "0.3"
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
@@ -101,8 +103,8 @@ rustix = { version = "1.1.4", features = ["net", "time"], optional = true }
 windows-sys = { version = "0.101.0", features = ["Win32_Networking_WinSock", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis"], optional = true }
 # Supplies the safe `EspTaskTimerService::now()` wrapper that `platform::clock`
 # uses instead of declaring `esp_timer_get_time` as a raw C symbol. Gated to the
-# ESP-IDF target so its build script never runs for hosted targets. Version
-# tracks the one `examples/esp32/Cargo.toml` already pins.
+# ESP-IDF target and the `std` feature so its build script never runs for
+# hosted targets or the timing-only core. Keep the example's version in sync.
 #
 # `default-features = false` drops esp-idf-svc's default `std` and `binstart`:
 # `std` would cross this crate's own `std` feature boundary, and `binstart`
@@ -111,7 +113,7 @@ windows-sys = { version = "0.101.0", features = ["Win32_Networking_WinSock", "Wi
 # `cfg(all(feature = "alloc", esp_idf_comp_esp_timer_enabled))`, so dropping it
 # removes the very module this dependency is here for.
 [target.'cfg(target_os = "espidf")'.dependencies]
-esp-idf-svc = { version = "0.53", default-features = false, features = ["alloc"] }
+esp-idf-svc = { version = "0.54", default-features = false, features = ["alloc"], optional = true }
 
 [dev-dependencies]
 # Only the RustHut and LinkAudio examples use device playback. Keep its native

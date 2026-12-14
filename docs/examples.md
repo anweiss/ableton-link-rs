@@ -39,20 +39,10 @@ Host networking is required for Ableton Link peer discovery across the network.
 
 ## ESP32
 
-The `examples/esp32/` directory contains a standalone ESP32 project that mirrors the
-[C++ Link ESP32 example](https://github.com/Ableton/link/tree/master/examples/esp32).
-It connects to WiFi, joins a Link session, and blinks the on-board LED on every beat.
-
-**Prerequisites:** [espup](https://github.com/esp-rs/espup), ldproxy, espflash
-
-```bash
-cd examples/esp32
-# Edit src/main.rs to set WIFI_SSID and WIFI_PASS
-cargo build
-espflash flash target/xtensa-esp32-espidf/debug/link-esp32-example --monitor
-```
-
-See [`examples/esp32/README.md`](../examples/esp32/README.md) for full setup instructions.
+The timing core builds without `std` on ESP32. The standalone Wi-Fi demo is
+blocked on ESP-IDF support in managed discovery.
+See [`examples/esp32/README.md`](../examples/esp32/README.md) for the core check
+and the firmware setup notes.
 
 ## RustHut Controls
 

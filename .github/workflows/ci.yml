@@ -218,3 +218,8 @@ jobs:
           # Verify the example targets ESP32
           grep -q 'xtensa-esp32-espidf' examples/esp32/.cargo/config.toml
           echo "✓ ESP32 target configured"
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable
+        with:
+          toolchain: stable
+      - name: Resolve ESP32 example dependencies
+        run: cargo metadata --format-version 1 --manifest-path examples/esp32/Cargo.toml --filter-platform xtensa-esp32-espidf > /dev/null
