@@ -21,7 +21,7 @@ use crate::{
 
 use super::{
     clock::Clock,
-    controller::{gated_recv, DispatchGate},
+    controller::{gated_recv, DispatchGate, TransportHistory},
     encoding::PayloadEntryHeader,
     ghostxform::GhostXForm,
     measurement::MeasurePeerEvent,
@@ -263,6 +263,7 @@ pub(crate) fn new_edit_revision() -> Option<NonZeroU64> {
 pub struct Sessions {
     pub(crate) published: Arc<Mutex<Session>>,
     pub(crate) arrangement_sync: Arc<AtomicU64>,
+    pub(crate) transport_history: Arc<Mutex<TransportHistory>>,
     pub other_sessions: Arc<Mutex<Vec<Session>>>,
     pub current: Arc<Mutex<Session>>,
     pub is_founding: Arc<Mutex<bool>>,
@@ -408,6 +409,7 @@ impl Sessions {
             Self {
                 published,
                 arrangement_sync: Arc::default(),
+                transport_history: Arc::default(),
                 other_sessions,
                 current,
                 tx_measure_peer_state,
@@ -2063,6 +2065,7 @@ mod tests {
                 let mut sessions = Sessions {
                     published: Arc::new(Mutex::new(a.clone())),
                     arrangement_sync: Arc::default(),
+                    transport_history: Arc::default(),
                     current: current.clone(),
                     other_sessions: others.clone(),
                     is_founding: Arc::new(Mutex::new(false)),
@@ -2212,6 +2215,7 @@ mod tests {
         let sessions = Sessions {
             published: Arc::new(Mutex::new(current.clone())),
             arrangement_sync: Arc::default(),
+            transport_history: Arc::default(),
             current: Arc::new(Mutex::new(current)),
             other_sessions: Arc::new(Mutex::new(Vec::new())),
             is_founding: Arc::new(Mutex::new(false)),

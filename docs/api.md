@@ -126,7 +126,10 @@ capture instead of reusing the old arrangement on re-enable.
 Start/stop-only peers follow transport from arrangement peers. The reverse
 does not hold: an arrangement peer follows network transport only when the
 same advertisement carries an arrangement at least as recent as the
-transport event. Use a quantized launch (as above) to start peers together.
+transport event. A later origin update or clock refresh does not turn an
+ignored classic command into an arrangement command. After enabling sync
+without an accepted arrangement, use a quantized launch (as above) to start
+peers together; a plain play command does not reuse an old origin.
 
 ## LinkAudio (`feature = "audio"`)
 
