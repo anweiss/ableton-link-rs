@@ -284,7 +284,7 @@ impl MeasurementService {
 
         let task = tokio::spawn(async move {
             loop {
-                let mut buf = [0; MAX_MESSAGE_SIZE];
+                let mut buf = [0; MAX_MESSAGE_SIZE + 1];
 
                 let Some((amt, src)) =
                     receive_measurement_datagram(&socket, || socket.try_recv_from(&mut buf)).await
@@ -648,22 +648,31 @@ async fn receive_measurement_datagram(
     socket: &UdpSocket,
     mut receive: impl FnMut() -> io::Result<(usize, SocketAddr)>,
 ) -> Option<(usize, SocketAddr)> {
+    let mut retried = false;
     loop {
         match socket.readable().await.and_then(|()| receive()) {
+            Ok((size, _)) if size > MAX_MESSAGE_SIZE => continue,
             Ok(datagram) => return Some(datagram),
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
             Err(error) => {
                 debug!("failed to receive from measurement socket: {}", error);
                 // An asynchronous ICMP error need not invalidate an open UDP socket.
-                if !matches!(
+                let transient = matches!(
                     error.kind(),
                     io::ErrorKind::Interrupted
                         | io::ErrorKind::ConnectionReset
                         | io::ErrorKind::ConnectionRefused
-                ) {
+                );
+                #[cfg(windows)]
+                let transient = transient
+                    || error.raw_os_error()
+                        == Some(windows_sys::Win32::Networking::WinSock::WSAEMSGSIZE);
+                if !transient {
                     return None;
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                if mem::replace(&mut retried, true) {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
             }
         }
     }
@@ -676,7 +685,7 @@ async fn receive_measurement_datagram(
 fn spawn_pong_dispatch(socket: Arc<UdpSocket>, pong_dispatch: PongDispatch) -> MeasurementTasks {
     MeasurementTasks(vec![tokio::spawn(async move {
         loop {
-            let mut buf = [0; MAX_MESSAGE_SIZE];
+            let mut buf = [0; MAX_MESSAGE_SIZE + 1];
 
             let Some((amt, src)) =
                 receive_measurement_datagram(&socket, || socket.try_recv_from(&mut buf)).await
@@ -1584,6 +1593,29 @@ mod tests {
         .unwrap();
         assert_eq!(received, Some((4, sender.local_addr().unwrap())));
         assert_eq!(&buf[..4], b"pong");
+    }
+
+    #[tokio::test]
+    async fn private_pong_dispatch_survives_an_oversized_datagram() {
+        let receiver = Arc::new(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap());
+        let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let dest = receiver.local_addr().unwrap();
+        let addr = sender.local_addr().unwrap();
+        let (tx, mut rx) = mpsc::channel(1);
+        let dispatch = Arc::new(Mutex::new(HashMap::from([(addr, tx)])));
+        let _task = spawn_pong_dispatch(receiver, dispatch);
+        sender
+            .send_to(&[0; MAX_MESSAGE_SIZE + 2], dest)
+            .await
+            .unwrap();
+        let pong = encode_message(PONG, &Payload::default()).unwrap();
+        sender.send_to(&pong, dest).await.unwrap();
+        assert_eq!(
+            tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+                .await
+                .unwrap(),
+            Some((pong, addr))
+        );
     }
 
     #[tokio::test]
