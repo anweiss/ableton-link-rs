@@ -233,6 +233,7 @@ mod tests {
                 time_origin: Duration::zero(),
             },
             start_stop_state: StartStopState::default(),
+            arrangement_timeline: None,
         };
         let payload = Payload::from(node_state);
         let msg = alive_message(node_id, 5, &payload, 0).unwrap();
@@ -335,6 +336,7 @@ mod tests {
                 time_origin: Duration::zero(),
             },
             start_stop_state: StartStopState::default(),
+            arrangement_timeline: None,
         };
         let msg = alive_message(node_id, 5, &Payload::from(node_state), 0).unwrap();
         for cut in 0..=msg.len() {

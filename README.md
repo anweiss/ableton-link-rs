@@ -4,8 +4,9 @@
 
 A native Rust implementation of [Ableton Link](https://ableton.github.io/link):
 synchronize tempo, beat and phase between applications on a local network.
-Supports macOS, Linux and Windows, start/stop synchronization, and optional
-LinkAudio PCM streaming. Core timing types also support `no_std` with `alloc`.
+Supports macOS, Linux and Windows, with start/stop,
+[arrangement synchronization](docs/api.md#arrangement-synchronization), and
+optional LinkAudio PCM streaming. Core timing types support `no_std` with `alloc`.
 
 ## Quick start
 
@@ -68,7 +69,7 @@ flowchart LR
     app --> link
     app -.-> audio
     audio -.->|wraps| link
-    link <-->|tempo, beat, phase and start/stop| peers
+    link <-->|tempo, phase, transport and arrangement| peers
     audio <-->|separate PCM transport| peers
 ```
 

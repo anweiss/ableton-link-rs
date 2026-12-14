@@ -15,7 +15,7 @@ use crate::link::{
     controller::{gated_recv, DispatchGate, SessionPeerCounter},
     node::{NodeId, NodeState},
     sessions::{Session, SessionId, Sessions},
-    state::StartStopState,
+    state::{ArrangementTimeline, StartStopState},
     timeline::Timeline,
 };
 
@@ -248,6 +248,10 @@ impl PeerState {
     pub fn start_stop_state(&self) -> StartStopState {
         self.node_state.start_stop_state
     }
+
+    pub fn arrangement_timeline(&self) -> Option<ArrangementTimeline> {
+        self.node_state.arrangement_timeline
+    }
 }
 
 pub fn unique_session_peer_count(
@@ -298,6 +302,8 @@ pub enum PeerStateChange {
     SessionMembership,
     SessionTimeline(SessionId, Timeline),
     SessionStartStopState(SessionId, Timeline, StartStopState),
+    /// Transport and arrangement from the same advertisement.
+    SessionArrangement(SessionId, Timeline, StartStopState, ArrangementTimeline),
     PeerLeft,
     /// A peer's discovered audio endpoint was seen for the first time or has
     /// since changed. Rust analogue of upstream's `Peers`' `AudioEndpointCallback`,
@@ -509,10 +515,11 @@ fn apply_peer(
         peer.peer_state.session_id() == state.session_id()
             && peer.peer_state.timeline() == state.timeline()
     });
-    let start_stop_changed = !peers.iter().any(|peer| {
+    let transport_changed = !peers.iter().any(|peer| {
         peer.peer_state.session_id() == state.session_id()
             && peer.peer_state.timeline() == state.timeline()
             && peer.peer_state.start_stop_state() == state.start_stop_state()
+            && peer.peer_state.arrangement_timeline() == state.arrangement_timeline()
     });
     let previous = peers
         .iter()
@@ -528,12 +535,16 @@ fn apply_peer(
             state.timeline(),
         ));
     }
-    if timeline_changed || start_stop_changed {
-        changes.push(PeerStateChange::SessionStartStopState(
-            state.session_id(),
-            state.timeline(),
-            state.start_stop_state(),
-        ));
+    if timeline_changed || transport_changed {
+        let session = state.session_id();
+        let timeline = state.timeline();
+        let transport = state.start_stop_state();
+        changes.push(match state.arrangement_timeline() {
+            Some(arrangement) => {
+                PeerStateChange::SessionArrangement(session, timeline, transport, arrangement)
+            }
+            None => PeerStateChange::SessionStartStopState(session, timeline, transport),
+        });
     }
     if membership_changed {
         changes.push(PeerStateChange::SessionMembership);
@@ -1185,6 +1196,7 @@ mod tests {
                         beats: Beats::new(0.0),
                         timestamp: Duration::microseconds(2345),
                     },
+                    arrangement_timeline: None,
                 },
                 measurement_endpoint: None,
                 audio_endpoint: None,
@@ -1199,6 +1211,7 @@ mod tests {
                         time_origin: Duration::microseconds(500),
                     },
                     start_stop_state: StartStopState::default(),
+                    arrangement_timeline: None,
                 },
                 measurement_endpoint: None,
                 audio_endpoint: None,
@@ -1213,6 +1226,7 @@ mod tests {
                         time_origin: Duration::microseconds(100),
                     },
                     start_stop_state: StartStopState::default(),
+                    arrangement_timeline: None,
                 },
                 measurement_endpoint: None,
                 audio_endpoint: None,
