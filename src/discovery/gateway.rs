@@ -28,8 +28,8 @@ use crate::sync::lock;
 use super::{
     messenger::{send_byebye, Messenger, PeerObservation},
     peers::{
-        ControllerPeer, GatewayObserver, PeerEvent, PeerState, PeerStateChange,
-        PeerStateMessageType,
+        ControllerPeer, GatewayObserver, ObservedPeerChanges, PeerEvent, PeerState,
+        PeerStateChange, PeerStateMessageType,
     },
 };
 
@@ -132,6 +132,39 @@ impl PeerGateway {
         clock: Clock,
         session_peer_counter: Arc<Mutex<SessionPeerCounter>>,
         tx_peer_state_change: Sender<Vec<PeerStateChange>>,
+        tx_event: Sender<OnEvent>,
+        tx_measure_peer_result: Sender<MeasurePeerEvent>,
+        peers: Arc<Mutex<Vec<ControllerPeer>>>,
+        notifier: Arc<Notify>,
+        rx_measure_peer_state: Receiver<MeasurePeerEvent>,
+        ping_responder_unicast_socket: Arc<UdpSocket>,
+        enabled: Arc<Mutex<bool>>,
+        sessions: Option<crate::link::sessions::Sessions>,
+    ) -> Result<Self, std::io::Error> {
+        Self::with_changes(
+            peer_state,
+            session_state,
+            clock,
+            session_peer_counter,
+            tx_peer_state_change,
+            tx_event,
+            tx_measure_peer_result,
+            peers,
+            notifier,
+            rx_measure_peer_state,
+            ping_responder_unicast_socket,
+            enabled,
+            sessions,
+        )
+        .await
+    }
+
+    pub(crate) async fn with_changes<T: From<ObservedPeerChanges> + Send + 'static>(
+        peer_state: Arc<Mutex<PeerState>>,
+        session_state: Arc<Mutex<SessionState>>,
+        clock: Clock,
+        session_peer_counter: Arc<Mutex<SessionPeerCounter>>,
+        tx_peer_state_change: Sender<T>,
         tx_event: Sender<OnEvent>,
         tx_measure_peer_result: Sender<MeasurePeerEvent>,
         peers: Arc<Mutex<Vec<ControllerPeer>>>,

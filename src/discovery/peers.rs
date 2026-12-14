@@ -76,11 +76,11 @@ impl GatewayObserver {
         .await
     }
 
-    pub(crate) async fn with_dispatch_gate(
+    pub(crate) async fn with_dispatch_gate<T: From<ObservedPeerChanges> + Send + 'static>(
         mut on_peer_event: Receiver<PeerEvent>,
         peer_state: Arc<Mutex<PeerState>>,
         session_peer_counter: Arc<Mutex<SessionPeerCounter>>,
-        tx_peer_state_change: Sender<Vec<PeerStateChange>>,
+        tx_peer_state_change: Sender<T>,
         peers: Arc<Mutex<Vec<ControllerPeer>>>,
         gate: Arc<DispatchGate>,
         sessions: Option<Sessions>,
@@ -208,7 +208,7 @@ impl GatewayObserver {
                 self.sessions.as_ref(),
                 #[cfg(test)]
                 None,
-                |_, peers, _| peers.clear(),
+                |_, peers, _, _| peers.clear(),
             )
         })
         .await;
@@ -312,6 +312,17 @@ pub enum PeerStateChange {
     AudioEndpoint(NodeId, Option<SocketAddrV4>),
 }
 
+pub(crate) struct ObservedPeerChanges {
+    pub changes: Vec<PeerStateChange>,
+    pub received_at: Option<tokio::time::Instant>,
+}
+
+impl From<ObservedPeerChanges> for Vec<PeerStateChange> {
+    fn from(observed: ObservedPeerChanges) -> Self {
+        observed.changes
+    }
+}
+
 fn retain_live_sessions(
     current: &Session,
     others: &mut Vec<Session>,
@@ -363,7 +374,7 @@ fn try_with_observer_state<R>(
     self_state: Option<&Mutex<PeerState>>,
     sessions: Option<&Sessions>,
     #[cfg(test)] state_ready: Option<&std::sync::atomic::AtomicUsize>,
-    action: impl FnOnce(Option<&PeerState>, &mut Vec<ControllerPeer>, Option<&Session>) -> R,
+    action: impl FnOnce(Option<&PeerState>, &mut Vec<ControllerPeer>, Option<&Session>, &[Session]) -> R,
 ) -> Option<R> {
     let current = match sessions {
         Some(sessions) => Some(try_state(&sessions.current)?),
@@ -384,7 +395,12 @@ fn try_with_observer_state<R>(
         ready.fetch_add(1, std::sync::atomic::Ordering::Release);
     }
     let mut peers = try_state(peers)?;
-    let result = action(self_state.as_ref(), &mut peers, current.as_deref());
+    let result = action(
+        self_state.as_ref(),
+        &mut peers,
+        current.as_deref(),
+        others.as_deref().map_or(&[], Vec::as_slice),
+    );
     if let (Some(current), Some(others)) = (current, others.as_mut()) {
         // Current-session retry ownership survives temporary absence. A candidate
         // must not survive its last peer, even if its measurement is still running.
@@ -397,11 +413,11 @@ fn try_with_observer_state<R>(
     Some(result)
 }
 
-async fn observed_peer(
+async fn observed_peer<T: From<ObservedPeerChanges>>(
     message: PeerStateMessageType,
     peers: Arc<Mutex<Vec<ControllerPeer>>>,
     self_peer_state: Arc<Mutex<PeerState>>,
-    tx: Sender<Vec<PeerStateChange>>,
+    tx: Sender<T>,
     sessions: Option<&Sessions>,
     #[cfg(test)] state_ready: Option<&std::sync::atomic::AtomicUsize>,
 ) {
@@ -415,6 +431,7 @@ async fn observed_peer(
         result = tx.reserve() => match result { Ok(slot) => slot, Err(_) => return },
     };
     let observation = message.observation.clone();
+    let received_at = observation.as_deref().map(|value| value.received_at());
     let mut slot = Some(slot);
     let commit = retry_state(|| {
         try_with_observer_state(
@@ -423,7 +440,7 @@ async fn observed_peer(
             sessions,
             #[cfg(test)]
             state_ready,
-            |self_state, peers, current| {
+            |self_state, peers, current, others| {
                 if message.ttl > 0 && deadline <= tokio::time::Instant::now() {
                     return Some(());
                 }
@@ -435,14 +452,12 @@ async fn observed_peer(
                         remove_peer(message.node_state.ident(), peers)
                     } else {
                         let mut node_state = message.node_state.clone();
-                        if let Some((floor, received)) = current
-                            .filter(|session| session.session_id == node_state.session_id)
-                            .and_then(|session| session.transport_observed_since)
-                            .zip(observation.as_deref().map(|value| value.received_at()))
-                        {
-                            if received <= floor {
-                                node_state.start_stop_state = StartStopState::default();
-                            }
+                        let stale_transport = current.into_iter().chain(others).any(|session| {
+                            session.session_id == node_state.session_id
+                                && !session.accepts_transport_observation(received_at)
+                        });
+                        if stale_transport {
+                            node_state.start_stop_state = StartStopState::default();
                         }
                         apply_peer(
                             PeerState {
@@ -459,7 +474,13 @@ async fn observed_peer(
                         )
                     };
                     if !changes.is_empty() {
-                        slot.take().unwrap().send(changes);
+                        slot.take().unwrap().send(
+                            ObservedPeerChanges {
+                                changes,
+                                received_at,
+                            }
+                            .into(),
+                        );
                     }
                 };
                 if let Some(observation) = &observation {
@@ -480,12 +501,12 @@ async fn observed_peer(
     }
 }
 
-async fn saw_peer(
-    state: PeerState,
+async fn saw_peer<T: From<ObservedPeerChanges>>(
+    mut state: PeerState,
     peers: Arc<Mutex<Vec<ControllerPeer>>>,
     self_peer_state: Arc<Mutex<PeerState>>,
     _session_peer_counter: Arc<Mutex<SessionPeerCounter>>,
-    tx: Sender<Vec<PeerStateChange>>,
+    tx: Sender<T>,
     sessions: Option<&Sessions>,
 ) {
     let Ok(slot) = tx.reserve().await else {
@@ -499,10 +520,24 @@ async fn saw_peer(
             sessions,
             #[cfg(test)]
             None,
-            |self_state, peers, _| {
+            |self_state, peers, current, others| {
+                if current
+                    .into_iter()
+                    .chain(others)
+                    .filter(|session| session.session_id == state.session_id())
+                    .any(|session| !session.accepts_transport_observation(None))
+                {
+                    state.node_state.start_stop_state = StartStopState::default();
+                }
                 let changes = apply_peer(state.clone(), peers, self_state.unwrap(), None, false);
                 if !changes.is_empty() {
-                    slot.take().unwrap().send(changes);
+                    slot.take().unwrap().send(
+                        ObservedPeerChanges {
+                            changes,
+                            received_at: None,
+                        }
+                        .into(),
+                    );
                 }
             },
         )
@@ -520,6 +555,17 @@ fn apply_peer(
     if state.ident() == self_peer_state.ident() {
         return Vec::new();
     }
+    let previous = peers
+        .iter()
+        .position(|peer| peer.peer_state.ident() == state.ident());
+    if let Some(previous) = previous.map(|index| &peers[index].peer_state) {
+        if previous.session_id() == state.session_id()
+            && previous.timeline() == state.timeline()
+            && previous.start_stop_state().timestamp > state.start_stop_state().timestamp
+        {
+            state.node_state.start_stop_state = previous.start_stop_state();
+        }
+    }
     let timeline_changed = !peers.iter().any(|peer| {
         peer.peer_state.session_id() == state.session_id()
             && peer.peer_state.timeline() == state.timeline()
@@ -529,9 +575,6 @@ fn apply_peer(
             && peer.peer_state.timeline() == state.timeline()
             && peer.peer_state.start_stop_state() == state.start_stop_state()
     });
-    let previous = peers
-        .iter()
-        .position(|peer| peer.peer_state.ident() == state.ident());
     if retain_audio_endpoint {
         state.audio_endpoint = previous.and_then(|index| peers[index].peer_state.audio_endpoint);
     }
@@ -587,10 +630,10 @@ fn remove_peer(node: NodeId, peers: &mut Vec<ControllerPeer>) -> Vec<PeerStateCh
     }
 }
 
-async fn peer_left(
+async fn peer_left<T: From<ObservedPeerChanges>>(
     node_id: NodeId,
     peers: Arc<Mutex<Vec<ControllerPeer>>>,
-    tx: Sender<Vec<PeerStateChange>>,
+    tx: Sender<T>,
     sessions: Option<&Sessions>,
 ) {
     let Ok(slot) = tx.reserve().await else {
@@ -604,10 +647,16 @@ async fn peer_left(
             sessions,
             #[cfg(test)]
             None,
-            |_, peers, _| {
+            |_, peers, _, _| {
                 let changes = remove_peer(node_id, peers);
                 if !changes.is_empty() {
-                    slot.take().unwrap().send(changes);
+                    slot.take().unwrap().send(
+                        ObservedPeerChanges {
+                            changes,
+                            received_at: None,
+                        }
+                        .into(),
+                    );
                 }
             },
         )
@@ -684,7 +733,7 @@ mod tests {
         let (observer, events, capacity, mut changes, gate, route, session_task) = io
             .spawn(async move {
                 let (events, rx) = mpsc::channel(1);
-                let (changes, rx_changes) = mpsc::channel(1);
+                let (changes, rx_changes) = mpsc::channel::<Vec<PeerStateChange>>(1);
                 let (requests, _rx_requests) = mpsc::channel(1);
                 let (_results, rx_results) = mpsc::channel(1);
                 let (joins, _rx_joins) = mpsc::channel(1);
@@ -1026,7 +1075,7 @@ mod tests {
             ready_rx
                 .recv_timeout(std::time::Duration::from_secs(1))
                 .unwrap();
-            let (tx, mut rx) = mpsc::channel(1);
+            let (tx, mut rx) = mpsc::channel::<Vec<PeerStateChange>>(1);
             let probe = tx.clone();
             let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(250);
             let work = tokio::spawn(observed_peer(
@@ -1075,7 +1124,7 @@ mod tests {
     async fn observer_drains_disabled_events_before_admitting_fresh_peers() {
         let gate = Arc::new(DispatchGate::new());
         let (tx_event, rx_event) = mpsc::channel(2);
-        let (tx_changes, mut rx_changes) = mpsc::channel(2);
+        let (tx_changes, mut rx_changes) = mpsc::channel::<Vec<PeerStateChange>>(2);
         let peers = Arc::new(Mutex::new(vec![]));
         let observer = GatewayObserver::with_dispatch_gate(
             rx_event,

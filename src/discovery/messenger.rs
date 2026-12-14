@@ -625,9 +625,8 @@ impl MeasurementRoutes {
     }
 }
 
-/// Opaque receive metadata. Keep it when forwarding a peer message: it
-/// distinguishes IPv6-only audio announcements from withdrawals and, on managed
-/// paths, preserves node ordering and the original ingress lease.
+/// Opaque receive metadata. Keep it when forwarding a peer message to preserve
+/// arrival time, audio endpoint semantics, and managed ordering and ingress ownership.
 #[derive(Clone)]
 pub struct PeerObservation {
     managed: Option<ManagedPeerObservation>,
@@ -2365,13 +2364,11 @@ async fn receive_peer_state_with_route(
 ) {
     let received = Instant::now();
     if let Some((mut state, retain_audio_endpoint)) = decode_peer_state(header, buf, received) {
-        if retain_audio_endpoint {
-            state.observation = Some(Arc::new(PeerObservation {
-                managed: None,
-                received_at: received,
-                retain_audio_endpoint,
-            }));
-        }
+        state.observation = Some(Arc::new(PeerObservation {
+            received_at: received,
+            managed: None,
+            retain_audio_endpoint,
+        }));
         if let Some((routes, ingress)) = route {
             let expires = state.expires_at.expect("parsed announcement deadline");
             crate::platform::io_context::retry_state(|| {
@@ -2770,7 +2767,7 @@ mod tests {
                 observe_discovery(&context, &handoff, bytes, ingress);
             }).await.unwrap();
             let OnEvent::PeerState(fresh) = pending.recv().await.unwrap().event else { panic!("fresh state") };
-            assert_eq!(fresh.expires_at, Some(fresh.observation.as_ref().unwrap().managed.as_ref().unwrap().revision.received + Duration::from_secs(30)));
+            assert_eq!(fresh.expires_at, Some(fresh.observation.as_ref().unwrap().received_at() + Duration::from_secs(30)));
             on_peer_state(fresh, timeouts.clone(), events, Instant::now(), Arc::new(Notify::new()), NodeId::default()).await;
             assert!(changed.recv().await.unwrap().iter().any(|change| matches!(change, PeerStateChange::SessionMembership)));
             assert_eq!(peers.lock().unwrap().as_slice(), &[ControllerPeer { peer_state: peer }]);
@@ -2964,18 +2961,7 @@ mod tests {
             assert_eq!(state.ttl, 1);
             assert_eq!(
                 state.expires_at,
-                Some(
-                    state
-                        .observation
-                        .as_ref()
-                        .unwrap()
-                        .managed
-                        .as_ref()
-                        .unwrap()
-                        .revision
-                        .received
-                        + Duration::from_secs(1)
-                )
+                Some(state.observation.as_ref().unwrap().received_at() + Duration::from_secs(1))
             );
             assert!(state.expires_at.unwrap() > Instant::now());
             work.abort();
@@ -3816,6 +3802,12 @@ mod tests {
         };
 
         tokio::time::timeout(Duration::from_secs(3), async {
+          for (managed, known_receive, retained) in [
+              (true, true, false),
+              (true, true, true),
+              (false, true, false),
+              (false, false, false),
+          ] {
             let (route, _retire) = MeasurementRoute::test_fixture();
             let routes = MeasurementRoutes::default();
             let (handoff, mut announcements) = tokio::sync::mpsc::channel(1);
@@ -3860,14 +3852,46 @@ mod tests {
                 Some(sessions.clone()),
             )
             .await;
-            queued_state(&handoff, &routes, &route, &peer, 30);
-            let OnEvent::PeerState(old) = announcements.recv().await.unwrap().event else {
+            let payload = Payload::from(peer.clone()).encode().unwrap();
+            let header = MessageHeader {
+                ident: node,
+                ttl: 30,
+                message_type: RESPONSE,
+                group_id: 0,
+            };
+            let (standalone, mut stand_events) = tokio::sync::mpsc::channel(1);
+            let old = if managed {
+                queued_state(&handoff, &routes, &route, &peer, 30);
+                announcements.recv().await.unwrap().event
+            } else {
+                receive_peer_state(standalone, header, &payload).await;
+                stand_events.recv().await.unwrap()
+            };
+            let OnEvent::PeerState(mut old) = old else {
                 panic!("expected peer state")
             };
-            sessions.current.lock().unwrap().transport_observed_since = Some(Instant::now());
+            if !known_receive {
+                old.observation = None;
+            }
+            {
+                let mut current = sessions.current.lock().unwrap();
+                current.transport_observed_since = Some(Instant::now());
+                if retained {
+                    sessions.other_sessions.lock().unwrap()[0] = current.clone();
+                    *current = Session::new(
+                        SessionId::default(),
+                        peer.timeline(),
+                        SessionMeasurement::default(),
+                    );
+                }
+            }
             events.send(PeerEvent::Observed(old)).await.unwrap();
             rx_changes.recv().await.unwrap();
-            assert_eq!(peers.lock().unwrap()[0].peer_state.start_stop_state(), Default::default());
+            assert_eq!(
+                peers.lock().unwrap()[0].peer_state.start_stop_state(),
+                Default::default(),
+                "managed={managed}, known_receive={known_receive}, retained={retained}",
+            );
 
             queued_state(&handoff, &routes, &route, &peer, 30);
             let OnEvent::PeerState(fresh) = announcements.recv().await.unwrap().event else {
@@ -3881,6 +3905,7 @@ mod tests {
             ));
             task.abort();
             let _ = task.await;
+          }
         })
         .await
         .unwrap();
