@@ -1729,6 +1729,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ping_replies_only_after_the_payload_is_validated() {
+        let engine = engine("rust").await;
+        let peer = UdpSocket::bind(SocketAddrV4::new(addr(), 0)).await.unwrap();
+        let SocketAddr::V4(endpoint) = peer.local_addr().unwrap() else {
+            unreachable!();
+        };
+        let epoch = engine.begin_peer_sync();
+        let peer_id = NodeId::new();
+        let mut incomplete = HostTime {
+            time: Duration::microseconds(123),
+        }
+        .to_payload();
+        incomplete.push(0);
+        let valid = HostTime {
+            time: Duration::microseconds(456),
+        };
+        for payload in [&incomplete, &valid.to_payload()] {
+            let message = encode_message(peer_id, TTL, PEER_ANNOUNCEMENT, payload).unwrap();
+            handle_message(&engine.socket, &engine.state, epoch, &message, endpoint);
+        }
+
+        let mut buf = [0; MAX_MESSAGE_SIZE];
+        let read = tokio::time::timeout(StdDuration::from_secs(2), peer.recv(&mut buf))
+            .await
+            .expect("valid ping did not receive a reply")
+            .unwrap();
+        let (header, offset) = parse_message_header(&buf[..read]).unwrap();
+        assert_eq!(header.message_type, PONG);
+        assert_eq!(
+            find_entry::<HostTime>(&buf[offset..read])
+                .unwrap()
+                .unwrap()
+                .time,
+            valid.time,
+            "the incomplete ping must not elicit a reply"
+        );
+    }
+
+    #[tokio::test]
     async fn channel_bye_applies_only_after_the_payload_is_validated() {
         let engine = engine("rust").await;
         let endpoint = SocketAddrV4::new(addr(), 3001);
