@@ -284,14 +284,12 @@ impl MeasurementService {
 
         let task = tokio::spawn(async move {
             loop {
-                let mut buf = [0; MAX_MESSAGE_SIZE];
+                let mut buf = [0; MAX_MESSAGE_SIZE + 1];
 
-                let (amt, src) = match socket.recv_from(&mut buf).await {
-                    Ok(result) => result,
-                    Err(e) => {
-                        debug!("failed to receive from measurement socket: {}", e);
-                        break;
-                    }
+                let Some((amt, src)) =
+                    receive_measurement_datagram(&socket, || socket.try_recv_from(&mut buf)).await
+                else {
+                    break;
                 };
 
                 match message_type(&buf[..amt], src) {
@@ -358,7 +356,7 @@ async fn measure_peer_with_socket_factory(
         }
     };
     let pong_dispatch: PongDispatch = Arc::new(Mutex::new(HashMap::new()));
-    spawn_pong_dispatch(socket.clone(), pong_dispatch.clone());
+    let _dispatcher = spawn_pong_dispatch(socket.clone(), pong_dispatch.clone());
 
     measure_peer_with_socket(
         clock,
@@ -646,28 +644,60 @@ pub(crate) fn dispatch_pong(pong_dispatch: &PongDispatch, data: &[u8], src: Sock
     }
 }
 
+async fn receive_measurement_datagram(
+    socket: &UdpSocket,
+    mut receive: impl FnMut() -> io::Result<(usize, SocketAddr)>,
+) -> Option<(usize, SocketAddr)> {
+    let mut retried = false;
+    loop {
+        tokio::task::consume_budget().await;
+        if let Err(error) = socket.readable().await {
+            debug!("measurement socket readiness failed: {}", error);
+            return None;
+        }
+        match receive() {
+            Ok((size, _)) if size > MAX_MESSAGE_SIZE => retried = false,
+            Ok(datagram) => return Some(datagram),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => retried = false,
+            Err(error) => {
+                #[cfg(windows)]
+                use windows_sys::Win32::Networking::WinSock::WSAEMSGSIZE;
+                #[cfg(windows)]
+                if error.raw_os_error() == Some(WSAEMSGSIZE) {
+                    // Winsock consumed the oversized datagram.
+                    retried = false;
+                    continue;
+                }
+                debug!("failed to receive from measurement socket: {}", error);
+                // Receive errors do not establish that the registered socket is unusable.
+                if mem::replace(&mut retried, true) {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+            }
+        }
+    }
+}
+
 /// Run the receive loop for a privately owned measurement socket, dispatching
 /// PONG messages to the measurement registered for the sending peer.
 /// `MeasurementService::listen` performs the same dispatch for the socket it
 /// shares with the ping responder.
-fn spawn_pong_dispatch(socket: Arc<UdpSocket>, pong_dispatch: PongDispatch) {
-    tokio::spawn(async move {
+fn spawn_pong_dispatch(socket: Arc<UdpSocket>, pong_dispatch: PongDispatch) -> MeasurementTasks {
+    MeasurementTasks(vec![tokio::spawn(async move {
         loop {
-            let mut buf = [0; MAX_MESSAGE_SIZE];
+            let mut buf = [0; MAX_MESSAGE_SIZE + 1];
 
-            let (amt, src) = match socket.recv_from(&mut buf).await {
-                Ok(result) => result,
-                Err(e) => {
-                    debug!("failed to receive from measurement socket: {}", e);
-                    break;
-                }
+            let Some((amt, src)) =
+                receive_measurement_datagram(&socket, || socket.try_recv_from(&mut buf)).await
+            else {
+                break;
             };
 
             if let Some(PONG) = message_type(&buf[..amt], src) {
                 dispatch_pong(&pong_dispatch, &buf[..amt], src);
             }
         }
-    });
+    })])
 }
 
 #[derive(Debug)]
@@ -759,10 +789,10 @@ impl Measurement {
         let pong_dispatch: PongDispatch = Arc::new(Mutex::new(HashMap::new()));
         let (tx_pong, rx_pong) = mpsc::channel(NUMBER_DATA_POINTS);
 
-        if let Some(endpoint) = state.measurement_endpoint {
+        let _dispatcher = state.measurement_endpoint.map(|endpoint| {
             lock(&pong_dispatch).insert(SocketAddr::V4(endpoint), tx_pong);
-            spawn_pong_dispatch(socket.clone(), pong_dispatch);
-        }
+            spawn_pong_dispatch(socket.clone(), pong_dispatch)
+        });
 
         Ok(Self::with_socket(state, clock, tx_measurement, notifier, socket, rx_pong).await)
     }
@@ -1538,6 +1568,209 @@ mod tests {
             task.abort(); let _ = task.await;
             drop(service);
         }).await.expect("route retirement must terminate the original attempt and permit same-candidate recovery");
+    }
+
+    #[tokio::test]
+    async fn measurement_receive_recovers_from_read_errors() {
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let failures = [
+            io::Error::from(io::ErrorKind::ConnectionReset),
+            io::Error::from(io::ErrorKind::HostUnreachable),
+            io::Error::from(io::ErrorKind::NetworkUnreachable),
+            io::Error::from(io::ErrorKind::NetworkDown),
+            io::Error::from(io::ErrorKind::OutOfMemory),
+            #[cfg(windows)]
+            io::Error::from_raw_os_error(windows_sys::Win32::Networking::WinSock::WSAENETRESET),
+        ];
+        for error in failures {
+            sender
+                .send_to(b"pong", socket.local_addr().unwrap())
+                .await
+                .unwrap();
+            let mut buf = [0; 8];
+            let mut failure = Some(error);
+            let received = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                receive_measurement_datagram(&socket, || match failure.take() {
+                    Some(error) => Err(error),
+                    None => socket.try_recv_from(&mut buf),
+                }),
+            )
+            .await
+            .unwrap();
+            assert_eq!(received, Some((4, sender.local_addr().unwrap())));
+            assert_eq!(&buf[..4], b"pong");
+        }
+    }
+
+    #[tokio::test]
+    async fn measurement_receive_retries_immediately_after_a_readiness_gap() {
+        use std::{future::Future, task::Poll};
+
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        sender
+            .send_to(b"pong", socket.local_addr().unwrap())
+            .await
+            .unwrap();
+        socket.readable().await.unwrap();
+        let mut errors = [
+            io::ErrorKind::ConnectionReset,
+            io::ErrorKind::WouldBlock,
+            io::ErrorKind::ConnectionReset,
+        ]
+        .into_iter();
+        let mut buf = [0; 8];
+        let mut receive = std::pin::pin!(receive_measurement_datagram(&socket, || {
+            match errors.next() {
+                Some(kind) => Err(io::Error::from(kind)),
+                None => socket.try_recv_from(&mut buf),
+            }
+        }));
+        let first = std::future::poll_fn(|cx| Poll::Ready(receive.as_mut().poll(cx))).await;
+        assert_eq!(first, Poll::Ready(Some((4, sender.local_addr().unwrap()))));
+    }
+
+    #[tokio::test]
+    async fn consecutive_measurement_receive_errors_pause_before_retrying() {
+        use std::{cell::Cell, future::Future, task::Poll};
+
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        sender
+            .send_to(b"pong", socket.local_addr().unwrap())
+            .await
+            .unwrap();
+        socket.readable().await.unwrap();
+        let attempts = Cell::new(0);
+        let mut buf = [0; 8];
+        let mut receive = std::pin::pin!(receive_measurement_datagram(&socket, || {
+            attempts.set(attempts.get() + 1);
+            if attempts.get() <= 2 {
+                Err(io::Error::from(io::ErrorKind::ConnectionReset))
+            } else {
+                socket.try_recv_from(&mut buf)
+            }
+        }));
+        let first = std::future::poll_fn(|cx| Poll::Ready(receive.as_mut().poll(cx))).await;
+        assert_eq!(first, Poll::Pending);
+        assert_eq!(attempts.get(), 2);
+        assert_eq!(
+            tokio::time::timeout(std::time::Duration::from_secs(2), receive)
+                .await
+                .unwrap(),
+            Some((4, sender.local_addr().unwrap()))
+        );
+    }
+
+    #[tokio::test]
+    async fn shared_measurement_dispatch_survives_an_oversized_datagram() {
+        let socket = Arc::new(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap());
+        let remote = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let dest = socket.local_addr().unwrap();
+        let source = remote.local_addr().unwrap();
+        let (_request, requests) = mpsc::channel(1);
+        let (result, _results) = mpsc::channel(1);
+        let notifier = Arc::new(Notify::new());
+        let service = MeasurementService::new_with_routes(
+            socket,
+            Arc::new(Mutex::new(PeerState::default())),
+            Arc::new(Mutex::new(SessionState::default())),
+            Clock::new(),
+            result,
+            notifier.clone(),
+            requests,
+            None,
+        )
+        .await;
+        let (tx, mut rx) = mpsc::channel(1);
+        service.pong_dispatch.lock().unwrap().insert(source, tx);
+        service.listen(notifier).await;
+
+        let pong = encode_message(PONG, &Payload::default()).unwrap();
+        let mut oversized = pong.clone();
+        oversized.resize(MAX_MESSAGE_SIZE + 2, 0);
+        remote.send_to(&oversized, dest).await.unwrap();
+        remote.send_to(&pong, dest).await.unwrap();
+        assert_eq!(
+            tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+                .await
+                .unwrap(),
+            Some((pong, source))
+        );
+    }
+
+    #[tokio::test]
+    async fn measurement_receive_yields_during_a_continuously_ready_burst() {
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        sender
+            .send_to(b"pong", socket.local_addr().unwrap())
+            .await
+            .unwrap();
+        socket.readable().await.unwrap();
+        let mut buf = [0; 8];
+        let progressed = std::cell::Cell::new(false);
+        let mut discarded = 0;
+        let sender = sender.local_addr().unwrap();
+        let (received, ()) = tokio::join!(
+            biased;
+            receive_measurement_datagram(&socket, || {
+                if progressed.get() || discarded == 1024 {
+                    socket.try_recv_from(&mut buf)
+                } else {
+                    discarded += 1;
+                    Ok((MAX_MESSAGE_SIZE + 1, sender))
+                }
+            }),
+            async { progressed.set(true) },
+        );
+        assert!(
+            discarded < 1024,
+            "a ready socket must not starve other futures"
+        );
+        assert_eq!(received, Some((4, sender)));
+        assert_eq!(&buf[..4], b"pong");
+    }
+
+    #[tokio::test]
+    async fn private_pong_dispatch_survives_an_oversized_datagram() {
+        let receiver = Arc::new(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap());
+        let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let dest = receiver.local_addr().unwrap();
+        let addr = sender.local_addr().unwrap();
+        let (tx, mut rx) = mpsc::channel(1);
+        let dispatch = Arc::new(Mutex::new(HashMap::from([(addr, tx)])));
+        let _task = spawn_pong_dispatch(receiver, dispatch);
+        let pong = encode_message(PONG, &Payload::default()).unwrap();
+        let mut oversized = pong.clone();
+        oversized.resize(MAX_MESSAGE_SIZE + 2, 0);
+        sender.send_to(&oversized, dest).await.unwrap();
+        sender.send_to(&pong, dest).await.unwrap();
+        assert_eq!(
+            tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+                .await
+                .unwrap(),
+            Some((pong, addr))
+        );
+    }
+
+    #[tokio::test]
+    async fn private_pong_dispatch_releases_its_socket_when_dropped() {
+        let socket = Arc::new(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap());
+        let released = Arc::downgrade(&socket);
+        let dispatch = spawn_pong_dispatch(socket, PongDispatch::default());
+        tokio::task::yield_now().await;
+        assert!(released.upgrade().is_some());
+        drop(dispatch);
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while released.upgrade().is_some() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]
