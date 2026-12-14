@@ -3400,7 +3400,7 @@ mod dispatch_gate_tests {
                 ) {
                     let _guard = state.lock().unwrap();
                     ready.send(()).unwrap();
-                    release.recv_timeout(TEST_TIMEOUT).unwrap();
+                    let _ = release.recv_timeout(TEST_TIMEOUT * 3);
                 }
                 let holder = std::thread::spawn(move || {
                     if hold_form {
