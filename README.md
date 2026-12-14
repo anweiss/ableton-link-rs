@@ -95,7 +95,7 @@ buffering with startup/recovery prefill and smoothed discontinuities.
 
 - [Documentation index](docs/README.md): topic map for users, contributors and agents
 - [API guide](docs/api.md): session state, audio, encoding, clocks and thread priority
-- [Migration and managed-state contracts](docs/migration.md): source changes and concurrency invariants
+- [Migration and managed-state contracts](docs/migration.md): source changes, custom peer observations and concurrency invariants
 - [Discovery behavior and evidence](docs/discovery-ingress.md): interface routing and remaining limits
 - [Execution and shutdown](docs/execution-lifecycle.md): runtime ownership and callback lifecycle
 - [Development](docs/development.md): architecture, build requirements and validation commands

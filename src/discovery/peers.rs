@@ -25,16 +25,19 @@ pub struct PeerStateMessageType {
     pub ttl: u8,
     /// Original receive deadline. None preserves standalone caller TTL semantics.
     pub expires_at: Option<tokio::time::Instant>,
-    /// Opaque receive metadata. Preserve it when forwarding; use None for
-    /// messages constructed by the caller.
+    /// Preserve this when forwarding. For custom announcements, use
+    /// [`PeerObservation::standalone`](super::messenger::PeerObservation::standalone)
+    /// with the original packet receive time.
     pub observation: Option<Arc<super::messenger::PeerObservation>>,
     pub measurement_endpoint: Option<SocketAddrV4>,
     pub audio_endpoint: Option<SocketAddrV4>,
 }
 
 pub enum PeerEvent {
-    /// Gateway announcement with its original deadline and optional receive revision.
+    /// Gateway announcement with its original deadline and receive observation.
     Observed(PeerStateMessageType),
+    /// Peer state without receive provenance. Cannot refill transport after
+    /// a same-wire-ID session replacement in a shared session registry.
     SawPeer(PeerState),
     PeerLeft(NodeId),
     PeerTimedOut(NodeId),

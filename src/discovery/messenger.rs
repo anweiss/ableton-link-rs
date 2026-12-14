@@ -639,6 +639,17 @@ struct ManagedPeerObservation {
 }
 
 impl PeerObservation {
+    /// Create an observation for a caller-received peer announcement.
+    ///
+    /// Capture `received_at` when the packet arrives, before queuing it.
+    /// This records freshness but does not confer managed ingress ownership.
+    pub fn standalone(received_at: Instant) -> Self {
+        Self {
+            received_at,
+            managed: None,
+        }
+    }
+
     pub(crate) fn received_at(&self) -> Instant {
         self.received_at
     }
@@ -2357,10 +2368,7 @@ async fn receive_peer_state_with_route(
 ) {
     let received = Instant::now();
     if let Some(mut state) = decode_peer_state(header, buf, received) {
-        state.observation = Some(Arc::new(PeerObservation {
-            received_at: received,
-            managed: None,
-        }));
+        state.observation = Some(Arc::new(PeerObservation::standalone(received)));
         if let Some((routes, ingress)) = route {
             let expires = state.expires_at.expect("parsed announcement deadline");
             crate::platform::io_context::retry_state(|| {
@@ -3811,6 +3819,10 @@ mod tests {
                 node_state: NodeState {
                     node_id: node,
                     session_id,
+                    timeline: crate::link::timeline::Timeline {
+                        tempo: crate::link::tempo::Tempo::new(120.0),
+                        ..Default::default()
+                    },
                     start_stop_state: play,
                     ..NodeState::default()
                 },
@@ -3876,9 +3888,21 @@ mod tests {
                 "managed={managed}, known_receive={known_receive}, retained={retained}",
             );
 
-            queued_state(&handoff, &routes, &route, &peer, 30);
-            let OnEvent::PeerState(fresh) = announcements.recv().await.unwrap().event else {
-                panic!("expected peer state")
+            let fresh = if managed {
+                queued_state(&handoff, &routes, &route, &peer, 30);
+                let OnEvent::PeerState(fresh) = announcements.recv().await.unwrap().event else {
+                    panic!("expected peer state")
+                };
+                fresh
+            } else {
+                PeerStateMessageType {
+                    node_state: peer.node_state.clone(),
+                    ttl: 30,
+                    expires_at: None,
+                    observation: Some(Arc::new(PeerObservation::standalone(Instant::now()))),
+                    measurement_endpoint: peer.measurement_endpoint,
+                    audio_endpoint: peer.audio_endpoint,
+                }
             };
             events.send(PeerEvent::Observed(fresh)).await.unwrap();
             let changes = rx_changes.recv().await.unwrap();
