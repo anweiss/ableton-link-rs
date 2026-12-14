@@ -1633,6 +1633,75 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn consecutive_measurement_receive_errors_pause_before_retrying() {
+        use std::{cell::Cell, future::Future, task::Poll};
+
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        sender
+            .send_to(b"pong", socket.local_addr().unwrap())
+            .await
+            .unwrap();
+        socket.readable().await.unwrap();
+        let attempts = Cell::new(0);
+        let mut buf = [0; 8];
+        let mut receive = std::pin::pin!(receive_measurement_datagram(&socket, || {
+            attempts.set(attempts.get() + 1);
+            if attempts.get() <= 2 {
+                Err(io::Error::from(io::ErrorKind::ConnectionReset))
+            } else {
+                socket.try_recv_from(&mut buf)
+            }
+        }));
+        let first = std::future::poll_fn(|cx| Poll::Ready(receive.as_mut().poll(cx))).await;
+        assert_eq!(first, Poll::Pending);
+        assert_eq!(attempts.get(), 2);
+        assert_eq!(
+            tokio::time::timeout(std::time::Duration::from_secs(2), receive)
+                .await
+                .unwrap(),
+            Some((4, sender.local_addr().unwrap()))
+        );
+    }
+
+    #[tokio::test]
+    async fn shared_measurement_dispatch_survives_an_oversized_datagram() {
+        let socket = Arc::new(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap());
+        let remote = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let dest = socket.local_addr().unwrap();
+        let source = remote.local_addr().unwrap();
+        let (_request, requests) = mpsc::channel(1);
+        let (result, _results) = mpsc::channel(1);
+        let notifier = Arc::new(Notify::new());
+        let service = MeasurementService::new_with_routes(
+            socket,
+            Arc::new(Mutex::new(PeerState::default())),
+            Arc::new(Mutex::new(SessionState::default())),
+            Clock::new(),
+            result,
+            notifier.clone(),
+            requests,
+            None,
+        )
+        .await;
+        let (tx, mut rx) = mpsc::channel(1);
+        service.pong_dispatch.lock().unwrap().insert(source, tx);
+        service.listen(notifier).await;
+
+        let pong = encode_message(PONG, &Payload::default()).unwrap();
+        let mut oversized = pong.clone();
+        oversized.resize(MAX_MESSAGE_SIZE + 2, 0);
+        remote.send_to(&oversized, dest).await.unwrap();
+        remote.send_to(&pong, dest).await.unwrap();
+        assert_eq!(
+            tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+                .await
+                .unwrap(),
+            Some((pong, source))
+        );
+    }
+
+    #[tokio::test]
     async fn measurement_receive_yields_during_a_continuously_ready_burst() {
         let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
