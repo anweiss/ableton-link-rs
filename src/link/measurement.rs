@@ -650,11 +650,20 @@ async fn receive_measurement_datagram(
 ) -> Option<(usize, SocketAddr)> {
     let mut retried = false;
     loop {
+        tokio::task::consume_budget().await;
         match socket.readable().await.and_then(|()| receive()) {
-            Ok((size, _)) if size > MAX_MESSAGE_SIZE => continue,
+            Ok((size, _)) if size > MAX_MESSAGE_SIZE => retried = false,
             Ok(datagram) => return Some(datagram),
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
             Err(error) => {
+                #[cfg(windows)]
+                use windows_sys::Win32::Networking::WinSock::{WSAEMSGSIZE, WSAENETRESET};
+                #[cfg(windows)]
+                if error.raw_os_error() == Some(WSAEMSGSIZE) {
+                    // Winsock consumed the oversized datagram.
+                    retried = false;
+                    continue;
+                }
                 debug!("failed to receive from measurement socket: {}", error);
                 // An asynchronous ICMP error need not invalidate an open UDP socket.
                 let transient = matches!(
@@ -662,11 +671,12 @@ async fn receive_measurement_datagram(
                     io::ErrorKind::Interrupted
                         | io::ErrorKind::ConnectionReset
                         | io::ErrorKind::ConnectionRefused
+                        | io::ErrorKind::HostUnreachable
+                        | io::ErrorKind::NetworkUnreachable
+                        | io::ErrorKind::NetworkDown
                 );
                 #[cfg(windows)]
-                let transient = transient
-                    || error.raw_os_error()
-                        == Some(windows_sys::Win32::Networking::WinSock::WSAEMSGSIZE);
+                let transient = transient || error.raw_os_error() == Some(WSAENETRESET);
                 if !transient {
                     return None;
                 }
@@ -1571,7 +1581,40 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn measurement_receive_retries_connection_reset_and_accepts_next_datagram() {
+    async fn measurement_receive_recovers_from_packet_local_network_errors() {
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let failures = [
+            io::Error::from(io::ErrorKind::ConnectionReset),
+            io::Error::from(io::ErrorKind::HostUnreachable),
+            io::Error::from(io::ErrorKind::NetworkUnreachable),
+            io::Error::from(io::ErrorKind::NetworkDown),
+            #[cfg(windows)]
+            io::Error::from_raw_os_error(windows_sys::Win32::Networking::WinSock::WSAENETRESET),
+        ];
+        for error in failures {
+            sender
+                .send_to(b"pong", socket.local_addr().unwrap())
+                .await
+                .unwrap();
+            let mut buf = [0; 8];
+            let mut failure = Some(error);
+            let received = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                receive_measurement_datagram(&socket, || match failure.take() {
+                    Some(error) => Err(error),
+                    None => socket.try_recv_from(&mut buf),
+                }),
+            )
+            .await
+            .unwrap();
+            assert_eq!(received, Some((4, sender.local_addr().unwrap())));
+            assert_eq!(&buf[..4], b"pong");
+        }
+    }
+
+    #[tokio::test]
+    async fn measurement_receive_yields_during_a_continuously_ready_burst() {
         let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         sender
@@ -1579,19 +1622,26 @@ mod tests {
             .await
             .unwrap();
         let mut buf = [0; 8];
-        let mut fail_once = true;
-        let received = tokio::time::timeout(
-            std::time::Duration::from_secs(2),
+        let progressed = std::cell::Cell::new(false);
+        let mut discarded = 0;
+        let sender = sender.local_addr().unwrap();
+        let (received, ()) = tokio::join!(
+            biased;
             receive_measurement_datagram(&socket, || {
-                if mem::take(&mut fail_once) {
-                    return Err(io::Error::from(io::ErrorKind::ConnectionReset));
+                if progressed.get() || discarded == 1024 {
+                    socket.try_recv_from(&mut buf)
+                } else {
+                    discarded += 1;
+                    Ok((MAX_MESSAGE_SIZE + 1, sender))
                 }
-                socket.try_recv_from(&mut buf)
             }),
-        )
-        .await
-        .unwrap();
-        assert_eq!(received, Some((4, sender.local_addr().unwrap())));
+            async { progressed.set(true) },
+        );
+        assert!(
+            discarded < 1024,
+            "a ready socket must not starve other futures"
+        );
+        assert_eq!(received, Some((4, sender)));
         assert_eq!(&buf[..4], b"pong");
     }
 
@@ -1604,11 +1654,10 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(1);
         let dispatch = Arc::new(Mutex::new(HashMap::from([(addr, tx)])));
         let _task = spawn_pong_dispatch(receiver, dispatch);
-        sender
-            .send_to(&[0; MAX_MESSAGE_SIZE + 2], dest)
-            .await
-            .unwrap();
         let pong = encode_message(PONG, &Payload::default()).unwrap();
+        let mut oversized = pong.clone();
+        oversized.resize(MAX_MESSAGE_SIZE + 2, 0);
+        sender.send_to(&oversized, dest).await.unwrap();
         sender.send_to(&pong, dest).await.unwrap();
         assert_eq!(
             tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
