@@ -3824,7 +3824,6 @@ mod tests {
                         ..Default::default()
                     },
                     start_stop_state: play,
-                    ..NodeState::default()
                 },
                 ..PeerState::default()
             };
