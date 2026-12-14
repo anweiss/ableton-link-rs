@@ -37,8 +37,8 @@ schema_version = 1
 # the submodule pin, and the validator fails if this drifts from it.
 [watermark]
 pinned = "62c7f1f5af183ac3317b418a2bda226d57428097"
-upstream = "4f5be9939bd6d016758f021aa91f44440171ef2d"
-commits_behind = 141
+upstream = "d24f3ed8c989ebb3620d10d2981ebde2e1169f80"
+commits_behind = 151
 
 # ---------------------------------------------------------------------------
 # Port items, in upstream ancestry order (oldest first). The port workflow
@@ -358,6 +358,50 @@ retired_at_pin = ""
 why = "Upstream adds arrangement sync as an optional Link feature. 27949bc adds include/ableton/link/ArrangementTimeline.hpp: `ArrangementTimeline` (peer-state payload key `'artl'` = 0x6172746c; wire body is the tuple Beats beatOrigin, Beats launchBeats, microseconds timestamp, encoded as three i64 big-endian like Timeline), plus `ClientArrangementTimeline` (beatOrigin, launchTime, timestamp) and `ApiArrangementTimeline` (beatOrigin, launchTime). f32633f adds an arrangement timeline to `SessionState` and `ClientState` (Controller.hpp, SessionState.hpp). f7de5bd adds `NodeState::arrangementTimeline` (std::optional) and `OptionalArrangementTimelineEntry`, appended as the fourth payload entry after Timeline, SessionMembership, StartStopState; the entry is emitted only when set (size 0 otherwise) and parsed when present, and NodeState equality includes it. ec1196b adds `Controller::enableArrangementSync`. 99c150d handles client-supplied arrangement timelines in Controller; e5abc26 passes the arrangement timeline from `Peers` (PeerState.hpp, Peers.hpp) to the Controller; eefad79 applies timelines received from the network; b72fcda keeps beat times continuous when sync is disabled (SessionState.hpp gains conversion logic, large new tests in tst_Controller.cpp and tst_SessionState.cpp). 84320bd exposes it in the Link API (Link.hpp, Link.ipp, LinkAudio.ipp), including `isArrangementSyncEnabled`/`enableArrangementSync`, `timeForArrangementIsPlaying` and `setArrangementBeatAtTime`, and in LinkAudio.ipp routes sink commit and source `beginBeats`/`endBeats` through the new `sessionTimelineBeatAtLocalBeat` / `localBeatAtGlobalBeat` helpers so buffer beat times are expressed on the shared timeline. Note the transport asymmetry in eefad79's `startStopCarriesArrangement`: a peer with arrangement sync enabled adopts a start/stop only when the message also carries an arrangement timeline whose timestamp is at least the start/stop timestamp, so start/stop from a non-arrangement peer is ignored by arrangement peers while the reverse direction still propagates. Rust: add the arrangement timeline types to the no_std core (src/link/state.rs or a new no_std module), add an optional `artl` payload entry in src/link/payload.rs / src/link/node.rs (encode only when set; unknown/absent must stay interoperable with peers lacking it, and the existing payload ordering must not change), thread it through peers and the controller, and carry the client arrangement timeline on the accepted-state path in src/link/safe_rt_session_state.rs (`RtClientState` currently carries only timeline, session id and start/stop state; upstream's pre-arrangement `RtClientState` also carried `timelineTimestamp` and `startStopStateTimestamp`, which this port deliberately removed along with the local-modification grace period — see docs/migration.md, so b72fcda's `arrangementTimelineTimestamp` and grace-period mirroring must not be reintroduced). Adapt b72fcda instead: port its generation-stamp mechanism (an arrangement generation counter on the shared client state, a stamp stored beside each arrangement, validity defined as stamp equal to counter, disabling arrangement sync bumping the counter) and its lazy beat-origin fold on read (`resolve` subtracts a stale arrangement's `beat_origin` back out of the timeline and drops the arrangement, so the same origin is never folded twice), applying the fold at this port's accepted-state capture/publication points rather than through upstream's grace-period refresh timing. Also update the arrangement-aware audio beat conversions in src/link_audio/api.rs (`begin_beats`/`end_beats` and the sink commit path, which today map buffer beats directly off the session timeline), and add the public enable/query/commit API on BasicLink (src/lib.rs, src/link/mod.rs) and LinkAudio. Read the full diffs of all nine commits first; they must land together as one concern. Wire-format change: state in the PR which upstream encoder was matched. Keep README and docs/api.md updated since this is new public API. 5907ce3 (tests only), 2701a82 (LinkHut example) and 4beafa4 (C API) are filed as not-applicable."
 impact = "Newer Ableton Link releases let peers share an arrangement timeline so that arrangement-based software can start playback at the same moment. This crate neither sends nor understands that information, so it ignores arrangement launches from such peers and cannot launch one itself. It also cannot start or stop peers that have arrangement sync turned on, because those peers only follow a start or stop that arrives with an arrangement timeline; their start and stop changes still reach this crate. Applications gain the feature once it is ported."
 
+[[port]]
+id = "keep-listening-after-transient-receive-errors"
+title = "Keep receiving network messages after a transient socket error"
+upstream = ["39a98d04313e565dba5ab20119a28a69cdfb1559", "5095a9588797d43e31d0c691e8de553b1243b05e"]
+rust = ["src/discovery/gateway.rs", "src/discovery/messenger.rs", "src/link/measurement.rs", "src/link/pingresponder.rs"]
+risk = "behavior"
+status = "outstanding"
+retired_at_pin = ""
+why = "39a98d0 moves the receive call in platforms/asio/Socket.hpp into Impl::receive() and re-arms it from the completion handler when the result was an error other than operation_aborted (or an empty datagram) and the socket is still open. On Windows, sending to an unreachable port makes the next async_receive_from fail with WSAECONNRESET and the socket silently stopped listening. 5095a95 only adds the Catch2 test. The asio file itself is not ported, but the Rust receive loops (UDP recv_from loops in discovery and measurement/ping responder) must be audited: a transient recv error (ConnectionReset on Windows) must continue the loop and only a closed socket or cancellation may end it. Fix any loop that breaks or returns on the first Err."
+impact = "On Windows, a peer that disappears can make a socket briefly report an error, after which upstream used to stop listening for good. If this crate's receive loops behave the same way, a session could silently stop discovering or measuring peers until restart."
+
+[[port]]
+id = "channels-changed-callback-outlives-audio-teardown"
+title = "Make sure the audio channels-changed notification is never delivered to something already destroyed"
+upstream = ["8f9252413a71008ed3aa3ecb466be2ae492e3352"]
+rust = ["src/link_audio/api.rs", "src/link_audio/engine.rs"]
+risk = "behavior"
+status = "outstanding"
+retired_at_pin = ""
+why = "BasicLinkAudio used to hold the user callback and install a lambda capturing this in the controller; the destructor swapped it asynchronously on the Link thread, so a channel change in between invoked a destroyed callback. Upstream now stores the callback inside link_audio::Controller under a mutex (setChannelsChangedCallback locks, and the channels-changed dispatch locks while invoking) and removes the ~BasicLinkAudio destructor and member. Audit LinkAudio::set_channels_changed_callback in src/link_audio/api.rs and the engine in src/link_audio/engine.rs: the callback must be owned by the engine, guarded so replacement and invocation cannot race, and never invoked after LinkAudio drop completes."
+impact = "Dropping an audio session while the channel list is changing could previously call a notification belonging to an object that no longer exists. Applications using audio streaming would see this as a rare crash or misbehavior at shutdown."
+
+[[port]]
+id = "reject-truncated-payload-entries-and-strings"
+title = "Reject network messages whose declared lengths exceed the bytes actually received"
+upstream = ["78f63e1ca4518a5696674f8f3479ffac043609f6", "084922f723c5c8108c56ba10b496dfb407b8c7d9", "a8486ac313ad7c49942e4273eb6851f3e6b797d3", "4ab6803eb1b92735bd63c7253bf8c7dc3fc5d416"]
+rust = ["src/encoding.rs", "src/link/payload.rs", "src/link/encoding.rs", "src/link_audio/engine.rs", "src/link_audio/messages.rs", "src/link_audio/payload.rs"]
+risk = "wire-format"
+status = "outstanding"
+retired_at_pin = ""
+why = "Decode-side hardening only; no byte layout changes. 78f63e1: discovery/Payload.hpp parseByteStream compares header.size against remaining distance (as unsigned) before advancing, throwing range_error. 084922f: Deserialize<std::string> throws range_error if the u32 length exceeds remaining bytes. a8486ac: deserializeContainer throws when fewer elements than declared could be read (vector/array). 4ab6803: link_audio UdpMessenger receivePing and receiveChannelByes now catch parse runtime_errors, log and drop the datagram. Audit src/encoding.rs (string/Vec/array Decode), the payload entry iteration in src/link/payload.rs and src/link_audio/payload.rs, and the audio ping/channel-bye receive paths: every short or inconsistent length must return a decode error (never panic, over-allocate, or accept a partly filled container) and the receive path must drop the datagram. Add tests for each case. Preserve existing encoding exactly; LinkAudio strings stay u32-prefixed."
+impact = "A malformed or hostile datagram that claims more data than it carries could be accepted partially or read past its end upstream. This crate should drop such messages cleanly so that a bad peer on the network cannot crash or confuse an application."
+
+[[port]]
+id = "ignore-ipv6-endpoints-announced-on-ipv4-interfaces"
+title = "Do not fail when a peer announces an IPv6 endpoint to an IPv4 interface"
+upstream = ["a667e82b8bd49e04fbed3b173a6648ffe71558dc", "d24f3ed8c989ebb3620d10d2981ebde2e1169f80"]
+rust = ["src/link/measurement.rs", "src/link_audio/engine.rs", "src/discovery/gateway.rs"]
+risk = "behavior"
+status = "outstanding"
+retired_at_pin = ""
+why = "a667e82: Measurement.hpp only builds a scoped v6 endpoint when the gateway address is v6; otherwise it throws runtime_error so the measurement fails like any other failed measurement (previously an uncaught bad_address_cast). d24f3ed: link_audio UdpMessenger unicast-send path returns early (ignores the endpoint) when the announced audio endpoint is v6 but the interface endpoint is not. Check the Rust equivalents: measurement endpoint selection in src/link/measurement.rs and the audio-endpoint handling in src/link_audio/engine.rs must treat a v6 endpoint on a v4 gateway as a failed measurement or ignored endpoint, without panic."
+impact = "A peer announcing an address of the wrong IP family could make upstream throw an uncaught error. This crate should simply fail that measurement or ignore that audio endpoint so one odd peer cannot disrupt a session."
+
 # ---------------------------------------------------------------------------
 # Commits seen and consciously parked. Kept so that coverage stays provable:
 # a commit nobody mentions is not deferred, it is deleted the moment the pin
@@ -597,3 +641,7 @@ reason = "Upstream README and TEST-PLAN.md documentation edits only"
 [[not_applicable]]
 upstream = ["e64b558810f1df34deb0caf9f4454e272649353d", "4f5be9939bd6d016758f021aa91f44440171ef2d"]
 reason = "Upstream CI clang-format tooling changes only"
+
+[[not_applicable]]
+upstream = ["40ca3702e73e6c4b7e64eb7bdd77ceee9db17332"]
+reason = "Upstream CI pwsh test runner exit-code fix only"
