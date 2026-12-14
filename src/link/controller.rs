@@ -1085,16 +1085,11 @@ impl Controller {
     }
 
     pub fn is_start_stop_sync_enabled(&self) -> bool {
-        self.start_stop_sync_enabled
-            .try_lock()
-            .map(|enabled| *enabled)
-            .unwrap_or(false)
+        *crate::sync::lock(&self.start_stop_sync_enabled)
     }
 
     pub fn enable_start_stop_sync(&mut self, enable: bool) {
-        if let Ok(mut sync_enabled) = self.start_stop_sync_enabled.try_lock() {
-            *sync_enabled = enable;
-        }
+        *crate::sync::lock(&self.start_stop_sync_enabled) = enable;
     }
 
     pub fn num_peers(&self) -> usize {
@@ -1491,12 +1486,7 @@ impl SessionCommit<'_> {
         {
             return ClientCommit::WaitingForPublication;
         }
-        let advertised = clamp_tempo(advertised);
-        if advertised.beat_origin != self.session.timeline.beat_origin
-            || advertised.tempo.period_micros() != self.session.timeline.tempo.period_micros()
-            || super::micros(advertised.time_origin)
-                != super::micros(self.session.timeline.time_origin)
-        {
+        if !matches_advertised_timing(advertised, self.session.timeline) {
             return ClientCommit::Complete(None);
         }
         if incoming.timestamp <= self.session.start_stop_state.timestamp {
@@ -1554,7 +1544,8 @@ impl SessionCommit<'_> {
         }
         let mut session_state = *self.session;
         let mut client = *self.client;
-        if self.peer.session_id() != session.session_id {
+        let changed_wire_id = self.published.session_id != session.session_id;
+        if !self.published.matches(&session) {
             session_state.start_stop_state = StartStopState::default();
         }
         let before = *self.client;
@@ -1573,6 +1564,34 @@ impl SessionCommit<'_> {
                 return Err(error);
             }
         };
+        // A peer announcement can precede measurement. Do not replay a cache
+        // keyed by the same wire ID across a replacement incarnation.
+        if changed_wire_id {
+            let newest = self
+                .peers
+                .iter()
+                .map(|peer| &peer.peer_state)
+                .filter(|peer| {
+                    peer.ident() != self.peer.ident()
+                        && peer.session_id() == session.session_id
+                        && matches_advertised_timing(peer.timeline(), session_state.timeline)
+                })
+                .map(PeerState::start_stop_state)
+                .max_by_key(|transport| transport.timestamp)
+                .filter(|transport| transport.timestamp > session_state.start_stop_state.timestamp);
+            if let Some(transport) = newest {
+                session_state.start_stop_state = transport;
+                if self.sync_enabled {
+                    let observed = clock.micros().max(client.start_stop_state.timestamp);
+                    client.start_stop_state = map_start_stop_state_from_session_to_client(
+                        transport,
+                        session_state.timeline,
+                        session_state.ghost_x_form,
+                    );
+                    client.start_stop_state.timestamp = observed;
+                }
+            }
+        }
         self.peer.node_state.session_id = session.session_id;
         *self.session = session_state;
         *self.client = client;
@@ -1847,6 +1866,13 @@ fn update_session_timing_inner(
         *sync_enabled,
         session_id,
     )
+}
+
+fn matches_advertised_timing(advertised: Timeline, accepted: Timeline) -> bool {
+    let advertised = clamp_tempo(advertised);
+    advertised.beat_origin == accepted.beat_origin
+        && advertised.tempo.period_micros() == accepted.tempo.period_micros()
+        && super::micros(advertised.time_origin) == super::micros(accepted.time_origin)
 }
 
 fn update_timing_guarded(
@@ -2183,6 +2209,97 @@ mod dispatch_gate_tests {
             responder_form: &mut responder_form,
             gateway_peer: None,
         });
+    }
+
+    #[test]
+    fn join_replays_the_latest_classic_transport_on_the_accepted_timeline() {
+        ordering_fixture(|state| {
+            let id = SessionId(NodeId::from_array([141; 8]));
+            let timeline = state.current.timeline;
+            let playing = StartStopState {
+                is_playing: true,
+                timestamp: chrono::Duration::microseconds(20),
+                ..StartStopState::default()
+            };
+            for (node, tempo, transport) in [
+                (142, timeline.tempo, playing),
+                (
+                    143,
+                    tempo::Tempo::new(175.0),
+                    StartStopState {
+                        timestamp: chrono::Duration::microseconds(30),
+                        ..StartStopState::default()
+                    },
+                ),
+            ] {
+                state.peers.push(ControllerPeer {
+                    peer_state: PeerState {
+                        node_state: NodeState {
+                            node_id: NodeId::from_array([node; 8]),
+                            session_id: id,
+                            timeline: Timeline { tempo, ..timeline },
+                            start_stop_state: transport,
+                        },
+                        ..PeerState::default()
+                    },
+                });
+            }
+            let joined = Session::new(id, timeline, state.current.measurement);
+            *state.current = joined.clone();
+            state.join(&joined, Clock::new()).unwrap();
+            assert_eq!(state.session.start_stop_state, playing);
+            assert_eq!(state.peer.start_stop_state(), playing);
+            assert!(state.client.start_stop_state.is_playing);
+        });
+    }
+
+    #[test]
+    fn same_id_replacement_does_not_republish_cached_transport() {
+        ordering_fixture(|state| {
+            let playing = StartStopState {
+                is_playing: true,
+                timestamp: chrono::Duration::seconds(1),
+                ..StartStopState::default()
+            };
+            state.session.start_stop_state = playing;
+            state.peer.node_state.start_stop_state = playing;
+            state.peers.push(ControllerPeer {
+                peer_state: PeerState {
+                    node_state: NodeState {
+                        node_id: NodeId::from_array([142; 8]),
+                        ..state.peer.node_state.clone()
+                    },
+                    ..PeerState::default()
+                },
+            });
+            let replacement = Session::new(
+                state.current.session_id,
+                state.current.timeline,
+                state.current.measurement,
+            );
+            *state.current = replacement.clone();
+            state.join(&replacement, Clock::new()).unwrap();
+            assert_eq!(state.session.start_stop_state, StartStopState::default());
+            assert_eq!(state.peer.start_stop_state(), StartStopState::default());
+        });
+    }
+
+    #[tokio::test]
+    async fn start_stop_sync_mode_changes_survive_a_poisoned_guard() {
+        let mut controller = Controller::new(tempo::Tempo::new(120.0), Clock::new())
+            .await
+            .unwrap();
+        let sync = controller.start_stop_sync_enabled.clone();
+        assert!(std::thread::spawn(move || {
+            let _guard = sync.lock().unwrap();
+            panic!("test poisoned sync state");
+        })
+        .join()
+        .is_err());
+        controller.enable_start_stop_sync(true);
+        assert!(controller.is_start_stop_sync_enabled());
+        controller.enable_start_stop_sync(false);
+        assert!(!controller.is_start_stop_sync_enabled());
     }
 
     #[test]
