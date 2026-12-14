@@ -1,8 +1,19 @@
 # Ableton Link — ESP32 Example
 
-Rust port of the [C++ Ableton Link ESP32 example](https://github.com/Ableton/link/tree/master/examples/esp32).
-Connects to WiFi, joins an Ableton Link session at 120 BPM, blinks the
-on-board LED on every beat, and prints session info over the serial monitor.
+The networking example is currently blocked. The `BasicLink` discovery path
+requires packet ingress and interface lifecycle APIs provided only on Linux,
+macOS, and Windows. A successful Cargo resolution or CI structure check does
+not verify that the ESP-IDF firmware builds.
+
+The timing-only core does build without `std`. From the repository root with
+the Espressif Rust toolchain installed:
+
+```bash
+cargo +esp check -Z build-std=core,alloc --lib --locked --no-default-features --target xtensa-esp32-espidf
+```
+
+The rest of this page describes the intended behavior and firmware setup for
+the port of the [C++ ESP32 example](https://github.com/Ableton/link/tree/master/examples/esp32).
 
 ## What it does
 
