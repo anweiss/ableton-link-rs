@@ -658,7 +658,7 @@ async fn receive_measurement_datagram(
         match receive() {
             Ok((size, _)) if size > MAX_MESSAGE_SIZE => retried = false,
             Ok(datagram) => return Some(datagram),
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => retried = false,
             Err(error) => {
                 #[cfg(windows)]
                 use windows_sys::Win32::Networking::WinSock::WSAEMSGSIZE;
@@ -1602,6 +1602,34 @@ mod tests {
             assert_eq!(received, Some((4, sender.local_addr().unwrap())));
             assert_eq!(&buf[..4], b"pong");
         }
+    }
+
+    #[tokio::test]
+    async fn measurement_receive_retries_immediately_after_a_readiness_gap() {
+        use std::{future::Future, task::Poll};
+
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        sender
+            .send_to(b"pong", socket.local_addr().unwrap())
+            .await
+            .unwrap();
+        socket.readable().await.unwrap();
+        let mut errors = [
+            io::ErrorKind::ConnectionReset,
+            io::ErrorKind::WouldBlock,
+            io::ErrorKind::ConnectionReset,
+        ]
+        .into_iter();
+        let mut buf = [0; 8];
+        let mut receive = std::pin::pin!(receive_measurement_datagram(&socket, || {
+            match errors.next() {
+                Some(kind) => Err(io::Error::from(kind)),
+                None => socket.try_recv_from(&mut buf),
+            }
+        }));
+        let first = std::future::poll_fn(|cx| Poll::Ready(receive.as_mut().poll(cx))).await;
+        assert_eq!(first, Poll::Ready(Some((4, sender.local_addr().unwrap()))));
     }
 
     #[tokio::test]
