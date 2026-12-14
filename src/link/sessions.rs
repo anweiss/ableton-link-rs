@@ -162,6 +162,14 @@ pub struct Session {
 }
 
 impl Session {
+    pub(crate) fn accepts_transport_observation(
+        &self,
+        received: Option<tokio::time::Instant>,
+    ) -> bool {
+        self.transport_observed_since
+            .is_none_or(|floor| received.is_some_and(|time| time > floor))
+    }
+
     pub(crate) fn matches(&self, other: &Self) -> bool {
         self.session_id == other.session_id && Arc::ptr_eq(&self.incarnation, &other.incarnation)
     }

@@ -12,7 +12,7 @@ use tracing::{debug, info};
 use crate::discovery::{
     gateway::{OnEvent, PeerGateway},
     messenger::new_udp_reuseport,
-    peers::{count_session_peers, ControllerPeer, PeerState, PeerStateChange},
+    peers::{count_session_peers, ControllerPeer, ObservedPeerChanges, PeerState, PeerStateChange},
 };
 
 use super::{
@@ -599,7 +599,8 @@ impl Controller {
 
         let (tx_measure_peer_state, rx_measure_peer_state) = tokio::sync::mpsc::channel(1);
         let (tx_measure_peer_result, rx_measure_peer_result) = tokio::sync::mpsc::channel(1);
-        let (tx_peer_state_change, mut rx_peer_state_change) = tokio::sync::mpsc::channel(1);
+        let (tx_peer_state_change, mut rx_peer_state_change) =
+            tokio::sync::mpsc::channel::<ObservedPeerChanges>(1);
         let (tx_event, rx_event) = tokio::sync::mpsc::channel::<OnEvent>(1);
         let (tx_join_session, mut rx_join_session) = tokio::sync::mpsc::channel::<Session>(1);
 
@@ -663,7 +664,7 @@ impl Controller {
         dispatch.tasks.push(session_task);
 
         let discovery = Arc::new(
-            PeerGateway::new(
+            PeerGateway::with_changes(
                 peer_state.clone(),
                 session_state.clone(),
                 clock,
@@ -738,7 +739,7 @@ impl Controller {
                 gated_recv(&gate_loop, &mut gate_open, &mut rx_peer_state_change).await
             {
                 let apply_changes = async {
-                for peer_state_change in peer_state_changes.iter() {
+                for peer_state_change in &peer_state_changes.changes {
                     match peer_state_change {
                         PeerStateChange::SessionMembership => {
                             debug!("Controller received SessionMembership change");
@@ -794,7 +795,8 @@ impl Controller {
                                 );
 
                             apply_received_start_stop(
-                                *peer_session, *peer_timeline, *peer_start_stop_state, &sessions_loop,
+                                *peer_session, *peer_timeline, *peer_start_stop_state,
+                                peer_state_changes.received_at, &sessions_loop,
                                 &peer_state_loop, &s_state_loop, &c_state_loop,
                                 &s_stop_sync_enabled_loop, &discovery_loop, clock, &tempo_cb_loop,
                             ).await;
@@ -1470,19 +1472,15 @@ impl SessionCommit<'_> {
         ClientCommit::Complete(changed)
     }
 
-    fn received_cached_start_stop(
+    fn received_observed_start_stop(
         &mut self,
         source: SessionId,
         advertised: Timeline,
         incoming: StartStopState,
+        received_at: Option<tokio::time::Instant>,
         clock: Clock,
     ) -> ClientCommit {
-        // A notification can outlive the cache entry that caused it.
-        if !self.peers.iter().any(|peer| {
-            peer.peer_state.session_id() == source
-                && peer.peer_state.start_stop_state() == incoming
-                && matches_advertised_timing(peer.peer_state.timeline(), clamp_tempo(advertised))
-        }) {
+        if !self.current.accepts_transport_observation(received_at) {
             return ClientCommit::Complete(None);
         }
         self.received_start_stop(source, advertised, incoming, clock)
@@ -1679,6 +1677,7 @@ async fn apply_received_start_stop(
     source: SessionId,
     advertised: Timeline,
     incoming: StartStopState,
+    received_at: Option<tokio::time::Instant>,
     sessions: &Sessions,
     peer: &Arc<Mutex<PeerState>>,
     session: &Arc<Mutex<SessionState>>,
@@ -1699,7 +1698,15 @@ async fn apply_received_start_stop(
                 &discovery.session_peer_counter,
                 sync,
                 discovery,
-                |state| state.received_cached_start_stop(source, advertised, incoming, clock),
+                |state| {
+                    state.received_observed_start_stop(
+                        source,
+                        advertised,
+                        incoming,
+                        received_at,
+                        clock,
+                    )
+                },
             )
         })
         .await;
@@ -2313,36 +2320,65 @@ mod dispatch_gate_tests {
                 state.current.timeline,
                 state.current.measurement,
             );
+            let queued_at = tokio::time::Instant::now();
             *state.current = replacement.clone();
             state.join(&replacement, Clock::new()).unwrap();
             assert_eq!(state.session.start_stop_state, StartStopState::default());
             assert_eq!(state.peer.start_stop_state(), StartStopState::default());
             assert!(matches!(
-                state.received_cached_start_stop(
+                state.received_observed_start_stop(
                     replacement.session_id,
                     replacement.timeline,
                     playing,
+                    Some(queued_at),
                     Clock::new(),
                 ),
                 ClientCommit::Complete(None)
             ));
             assert_eq!(state.session.start_stop_state, StartStopState::default());
-            let remote = state.peers.last_mut().unwrap();
+            let remote = state.peers.last().unwrap();
             assert_eq!(
                 remote.peer_state.start_stop_state(),
                 StartStopState::default()
             );
-            remote.peer_state.node_state.start_stop_state = playing;
+            let fresh_at = state.current.transport_observed_since.unwrap()
+                + std::time::Duration::from_nanos(1);
             assert!(matches!(
-                state.received_cached_start_stop(
+                state.received_observed_start_stop(
                     replacement.session_id,
                     replacement.timeline,
                     playing,
+                    Some(fresh_at),
                     Clock::new(),
                 ),
                 ClientCommit::Complete(_)
             ));
             assert_eq!(state.session.start_stop_state, playing);
+        });
+    }
+
+    #[test]
+    fn queued_stop_orders_by_transport_timestamp_not_mutable_peer_cache() {
+        ordering_fixture(|state| {
+            let play = StartStopState {
+                is_playing: true,
+                timestamp: chrono::Duration::microseconds(10),
+                ..Default::default()
+            };
+            let stop = StartStopState {
+                timestamp: chrono::Duration::microseconds(20),
+                ..Default::default()
+            };
+            let id = state.current.session_id;
+            let timeline = state.current.timeline;
+            state.session.start_stop_state = play;
+            state.client.start_stop_state.is_playing = true;
+            state.peers[0].peer_state.node_state.start_stop_state = play;
+            let queued_at = tokio::time::Instant::now();
+            state.received_observed_start_stop(id, timeline, stop, Some(queued_at), Clock::new());
+            state.received_observed_start_stop(id, timeline, play, Some(queued_at), Clock::new());
+            assert_eq!(state.session.start_stop_state, stop);
+            assert!(!state.client.start_stop_state.is_playing);
         });
     }
 

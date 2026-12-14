@@ -130,9 +130,10 @@ can already have been appended. `parse_payload` returns no partial payload.
 
 ## Breaking managed-event and measurement identity changes
 
-- `PeerStateMessageType` literals add `expires_at` and `observation`. Standalone
-  callers use `None` for both. Managed forwarders must preserve the original deadline,
-  opaque `Arc<PeerObservation>` and advertised `ttl`; never regenerate any of them.
+- `PeerStateMessageType` literals add `expires_at` and `observation`. Callers
+  constructing their own messages use `None` for both. Forwarders must preserve
+  the original deadline, opaque `Arc<PeerObservation>` and advertised `ttl`;
+  standalone decoding also attaches the original receive time.
   A true zero TTL withdraws existing state. Managed BYEBYE is normalized to this
   zero-TTL peer-state event; standalone `receive_bye_bye` still emits `OnEvent::Byebye`.
 - `PeerEvent::Observed(PeerStateMessageType)` carries positive gateway announcements
@@ -268,9 +269,10 @@ client state changes before every publication guard is acquired, and the ordered
 receive batch remains epoch-cancellable while waiting. An intervening join cannot
 cause a responder to publish a new identity with an old session's clock snapshot.
 Replacing an incarnation without changing its wire ID invalidates cached
-transport but retains peer membership and audio endpoints. Queued notifications
-require a matching live cache entry; a fresh advertisement can restore the same
-transport state without a peer-side toggle.
+transport but retains peer membership and audio endpoints. Queued transport
+retains its original receive time through publication; a fresh advertisement
+can restore the same state without a peer-side toggle. Forward the opaque
+observation from `receive_peer_state` intact, even on standalone receive paths.
 
 Local commit ordering is checked before any authoritative state changes.
 `timeline::update_session_timeline_from_client` returns `Result<Timeline, CommitError>`;
