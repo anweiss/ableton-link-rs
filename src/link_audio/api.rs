@@ -491,6 +491,9 @@ impl BufferInfo {
 }
 
 fn begin_beats(info: &BufferInfo, session_state: &SessionState, quantum: f64) -> Option<f64> {
+    if info.session_id != session_state.timeline_session_id().0 {
+        return None;
+    }
     let timeline = session_state.timeline();
     Some(
         beat_at_global_beat(
@@ -967,6 +970,20 @@ mod tests {
         let begin = info.begin_beats(&state, 4.0).unwrap();
         let end = info.end_beats(&state, 4.0).unwrap();
         assert!((end - begin - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn buffer_from_another_session_has_no_local_beat_mapping() {
+        let state = session_state();
+        let handle = SourceBufferHandle {
+            samples: &[],
+            info: BufferInfo {
+                session_id: NodeId::from_array([1; 8]),
+                ..info()
+            },
+        };
+        assert_eq!(handle.begin_beats(&state, 4.0), None);
+        assert_eq!(handle.end_beats(&state, 4.0), None);
     }
 
     #[test]

@@ -614,6 +614,11 @@ impl SessionState {
         self.state.timeline
     }
 
+    #[cfg(feature = "audio")]
+    pub(crate) fn timeline_session_id(&self) -> sessions::SessionId {
+        self.state.timeline_session_id
+    }
+
     pub fn set_tempo(&mut self, bpm: f64, at_time: Duration) {
         let tempo = clamp_tempo(Timeline {
             tempo: Tempo::new(bpm),
