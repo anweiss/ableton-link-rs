@@ -135,11 +135,13 @@ can already have been appended. `parse_payload` returns no partial payload.
 
 ## Breaking managed-event and measurement identity changes
 
-- `PeerStateMessageType` literals add `expires_at` and `observation`. Callers
-  constructing their own messages use `None` for both. Forwarders must preserve
-  the original deadline, opaque `Arc<PeerObservation>` and advertised `ttl`;
-  standalone decoding also attaches the original receive time and distinguishes
-  IPv6-only audio announcements from withdrawals.
+- `PeerStateMessageType` literals add `expires_at` and `observation`. Forwarders
+  must preserve the original deadline, `Arc<PeerObservation>` and advertised
+  `ttl`; standalone decoding also attaches the original receive time and
+  distinguishes IPv6-only audio announcements from withdrawals. Custom receivers
+  can set `observation` to `Some(Arc::new(PeerObservation::standalone(received_at)))`
+  using the timestamp captured on receipt, before queuing. `expires_at: None`
+  uses the TTL at observer ingestion rather than an original receive deadline.
   A true zero TTL withdraws existing state. Managed BYEBYE is normalized to this
   zero-TTL peer-state event; standalone `receive_bye_bye` still emits `OnEvent::Byebye`.
 - `PeerEvent::Observed(PeerStateMessageType)` carries positive gateway announcements
@@ -277,8 +279,11 @@ cause a responder to publish a new identity with an old session's clock snapshot
 Replacing an incarnation without changing its wire ID invalidates cached
 transport but retains peer membership and audio endpoints. Queued transport
 retains its original receive time through publication; a fresh advertisement
-can restore the same state without a peer-side toggle. Forward the opaque
-observation from `receive_peer_state` intact, even on standalone receive paths.
+can restore the same state without a peer-side toggle. The controller checks
+session, timeline and transport ordering, not whether the sending peer is still
+in the cache when a received command is applied. Forward the observation from
+`receive_peer_state` intact. After replacement, announcements without receive
+provenance (including `SawPeer`) cannot repopulate the transport cache.
 
 Local commit ordering is checked before any authoritative state changes.
 `timeline::update_session_timeline_from_client` returns `Result<Timeline, CommitError>`;
