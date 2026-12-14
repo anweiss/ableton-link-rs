@@ -1621,6 +1621,7 @@ mod tests {
             .send_to(b"pong", socket.local_addr().unwrap())
             .await
             .unwrap();
+        socket.readable().await.unwrap();
         let mut buf = [0; 8];
         let progressed = std::cell::Cell::new(false);
         let mut discarded = 0;
