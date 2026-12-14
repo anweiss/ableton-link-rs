@@ -46,6 +46,10 @@ cargo build
 The first build downloads and compiles ESP-IDF — this can take 10-20 minutes.
 Subsequent builds are much faster.
 
+Keep the example and library on the same `esp-idf-svc` version series. The
+example imports its HAL and system bindings through that crate, so Cargo uses
+one ESP-IDF stack.
+
 ## Flash & Monitor
 
 ```bash

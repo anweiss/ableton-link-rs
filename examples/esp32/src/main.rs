@@ -5,9 +5,9 @@
 //! the on-board LED (GPIO2) on every beat while printing session info.
 
 use ableton_link_rs::link::BasicLink;
-use esp_idf_hal::gpio::*;
-use esp_idf_hal::peripherals::Peripherals;
 use esp_idf_svc::eventloop::EspSystemEventLoop;
+use esp_idf_svc::hal::gpio::*;
+use esp_idf_svc::hal::peripherals::Peripherals;
 use esp_idf_svc::nvs::EspDefaultNvsPartition;
 use esp_idf_svc::wifi::{BlockingWifi, ClientConfiguration, Configuration, EspWifi};
 use log::*;

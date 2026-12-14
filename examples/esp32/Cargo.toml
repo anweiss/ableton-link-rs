@@ -7,11 +7,10 @@ description = "Ableton Link on ESP32 — blinks LED on beat and prints session i
 
 [dependencies]
 ableton-link-rs = { path = "../..", features = ["std"] }
-esp-idf-svc = { version = "0.51", features = ["binstart"] }
-esp-idf-hal = "0.46"
+anyhow = "1"
+esp-idf-svc = "0.54"
 log = "0.4"
-esp-idf-sys = "0.36"
-chrono = "0.4"
+tokio = { version = "1.53.3", features = ["rt"] }
 
 [build-dependencies]
-embuild = "0.33"
+embuild = { version = "0.33.7", features = ["espidf"] }
