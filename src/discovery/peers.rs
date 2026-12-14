@@ -442,6 +442,9 @@ async fn observed_peer(
                             peers,
                             self_state.unwrap(),
                             Some(deadline),
+                            observation
+                                .as_ref()
+                                .is_some_and(|o| o.retain_audio_endpoint()),
                         )
                     };
                     if !changes.is_empty() {
@@ -486,7 +489,7 @@ async fn saw_peer(
             #[cfg(test)]
             None,
             |self_state, peers| {
-                let changes = apply_peer(state.clone(), peers, self_state.unwrap(), None);
+                let changes = apply_peer(state.clone(), peers, self_state.unwrap(), None, false);
                 if !changes.is_empty() {
                     slot.take().unwrap().send(changes);
                 }
@@ -497,10 +500,11 @@ async fn saw_peer(
 }
 
 fn apply_peer(
-    state: PeerState,
+    mut state: PeerState,
     peers: &mut Vec<ControllerPeer>,
     self_peer_state: &PeerState,
     deadline: Option<tokio::time::Instant>,
+    retain_audio_endpoint: bool,
 ) -> Vec<PeerStateChange> {
     if state.ident() == self_peer_state.ident() {
         return Vec::new();
@@ -517,6 +521,9 @@ fn apply_peer(
     let previous = peers
         .iter()
         .position(|peer| peer.peer_state.ident() == state.ident());
+    if retain_audio_endpoint {
+        state.audio_endpoint = previous.and_then(|index| peers[index].peer_state.audio_endpoint);
+    }
     let membership_changed =
         previous.is_none_or(|index| peers[index].peer_state.session_id() != state.session_id());
     let audio_changed =

@@ -38,9 +38,9 @@ use super::{
     },
     network_metrics::NetworkMetricsFilter,
     payload::{
-        parse_payload, truncate_name, AudioBuffer, ChannelAnnouncement, ChannelAnnouncements,
+        find_entry, truncate_name, AudioBuffer, ChannelAnnouncement, ChannelAnnouncements,
         ChannelBye, ChannelByes, ChannelRequest, ChannelStopRequest, Entry, HostTime, Id,
-        PeerAnnouncement, PeerInfo, CHANNEL_BYES_KEY, HOST_TIME_KEY,
+        PeerAnnouncement, PeerInfo,
     },
     queue::Reader,
     receivers::Receivers,
@@ -1451,15 +1451,7 @@ fn receive_ping(
     payload: &[u8],
     from: SocketAddrV4,
 ) {
-    let mut host_time = None;
-    let _ = parse_payload(payload, |key, reader| {
-        if key == HOST_TIME_KEY {
-            host_time = Some(HostTime::decode_body(reader)?);
-        }
-        Ok(())
-    });
-
-    if let Some(host_time) = host_time {
+    if let Ok(Some(host_time)) = find_entry::<HostTime>(payload) {
         send_message_at(
             socket,
             epoch,
@@ -1473,34 +1465,19 @@ fn receive_ping(
 }
 
 fn receive_pong(state: &mut EngineState, payload: &[u8], from: SocketAddrV4) {
-    let mut send_time = None;
-    let _ = parse_payload(payload, |key, reader| {
-        if key == HOST_TIME_KEY {
-            send_time = Some(HostTime::decode_body(reader)?.time);
-        }
-        Ok(())
-    });
-
-    if let Some(send_time) = send_time {
+    if let Ok(Some(host_time)) = find_entry::<HostTime>(payload) {
         let receive_time = Duration::microseconds(now_micros());
         if let Some(peer) = state.peers.iter_mut().find(|p| p.endpoint == from) {
-            peer.metrics.push(receive_time - send_time);
+            peer.metrics.push(receive_time - host_time.time);
         }
     }
 }
 
 fn receive_channel_byes(state: &mut EngineState, payload: &[u8]) -> bool {
-    let mut byes = Vec::new();
-    let _ = parse_payload(payload, |key, reader| {
-        if key == CHANNEL_BYES_KEY {
-            byes = ChannelByes::decode_body(reader)?
-                .byes
-                .into_iter()
-                .map(|b| b.id)
-                .collect();
-        }
-        Ok(())
-    });
+    let Ok(Some(byes)) = find_entry::<ChannelByes>(payload) else {
+        return false;
+    };
+    let byes: Vec<_> = byes.byes.into_iter().map(|bye| bye.id).collect();
 
     if byes.is_empty() {
         return false;
@@ -1749,6 +1726,40 @@ mod tests {
         assert_eq!(*engine.endpoint().ip(), addr());
         assert_ne!(engine.endpoint().port(), 0);
         assert_eq!(engine.peer_name(), "rust");
+    }
+
+    #[tokio::test]
+    async fn channel_bye_applies_only_after_the_payload_is_validated() {
+        let engine = engine("rust").await;
+        let endpoint = SocketAddrV4::new(addr(), 3001);
+        let channel = Id::new();
+        engine.with_state(|state| {
+            state.channels.saw_announcement(
+                NodeId::new(),
+                "peer",
+                SessionId::default(),
+                &[AnnouncedChannel {
+                    id: channel,
+                    name: "remote".to_string(),
+                }],
+                state.gateway_addr,
+                endpoint,
+                1.0,
+                30,
+                Instant::now(),
+            );
+            let mut payload = ChannelByes {
+                byes: vec![ChannelBye { id: channel }],
+            }
+            .to_payload();
+            payload.push(0);
+            assert!(!receive_channel_byes(state, &payload));
+            assert!(state.channels.channel_endpoint(channel).is_some());
+
+            payload.pop();
+            assert!(receive_channel_byes(state, &payload));
+            assert!(state.channels.channel_endpoint(channel).is_none());
+        });
     }
 
     #[tokio::test]

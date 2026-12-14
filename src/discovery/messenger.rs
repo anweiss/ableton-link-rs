@@ -20,16 +20,18 @@ use crate::{
     discovery::{messages::MESSAGE_TYPES, peers::PeerStateMessageType},
     link::{
         node::{NodeId, NodeState},
-        payload::{Payload, PayloadEntry},
+        payload::{decode_with_audio_family, Payload, PayloadEntry},
     },
 };
 
+#[cfg(test)]
+use super::messages::parse_payload;
 use super::{
     gateway::OnEvent,
     ingress::{set_membership, PacketSocket},
     messages::{
-        encode_message, parse_message_header, parse_payload, MessageHeader, MessageType,
-        SessionGroupId, ALIVE, BYEBYE, MAX_MESSAGE_SIZE, RESPONSE,
+        encode_message, parse_message_header, MessageHeader, MessageType, SessionGroupId, ALIVE,
+        BYEBYE, MAX_MESSAGE_SIZE, RESPONSE,
     },
     peers::PeerState,
     topology::Topology,
@@ -630,9 +632,14 @@ pub struct PeerObservation {
     revision: Arc<EventRevision>,
     ingress: MeasurementRoute,
     routes: MeasurementRoutes,
+    retain_audio_endpoint: bool,
 }
 
 impl PeerObservation {
+    pub(crate) fn retain_audio_endpoint(&self) -> bool {
+        self.retain_audio_endpoint
+    }
+
     pub(crate) async fn invalidated(observation: Option<&Self>) {
         if let Some(observation) = observation {
             select! {
@@ -2338,8 +2345,8 @@ async fn receive_peer_state_with_route(
     buf: &[u8],
     route: Option<(&MeasurementRoutes, MeasurementRoute)>,
 ) {
-    if let Some(event) = peer_state_event(header, buf) {
-        if let (Some((routes, ingress)), OnEvent::PeerState(state)) = (route, &event) {
+    if let Some((state, _)) = decode_peer_state(header, buf) {
+        if let Some((routes, ingress)) = route {
             let received = Instant::now();
             let expires = state.expires_at.expect("parsed announcement deadline");
             crate::platform::io_context::retry_state(|| {
@@ -2357,7 +2364,7 @@ async fn receive_peer_state_with_route(
             })
             .await;
         }
-        let _ = tx.send(event).await;
+        let _ = tx.send(OnEvent::PeerState(state)).await;
     }
 }
 
@@ -2504,7 +2511,7 @@ fn queue_peer_state_guarded(
     ingress: MeasurementRoute,
 ) {
     let expires = received + Duration::from_secs(u64::from(header.ttl));
-    let Some(OnEvent::PeerState(mut state)) = peer_state_event(header, buf) else {
+    let Some((mut state, retain_audio_endpoint)) = decode_peer_state(header, buf) else {
         return;
     };
     let slot = tx.try_reserve().ok();
@@ -2536,6 +2543,7 @@ fn queue_peer_state_guarded(
             revision: revision.clone(),
             ingress: ingress.clone(),
             routes: routes.clone(),
+            retain_audio_endpoint,
         }));
         slot.send(DiscoveryEvent {
             event: OnEvent::PeerState(state),
@@ -2546,10 +2554,11 @@ fn queue_peer_state_guarded(
     }
 }
 
-fn peer_state_event(header: MessageHeader, buf: &[u8]) -> Option<OnEvent> {
+fn decode_peer_state(header: MessageHeader, buf: &[u8]) -> Option<(PeerStateMessageType, bool)> {
     // Received from the network: a malformed payload is dropped.
-    let payload = match parse_payload(buf) {
-        Ok(payload) => payload,
+    let mut payload = Payload::default();
+    let has_ipv6_audio = match decode_with_audio_family(&mut payload, buf) {
+        Ok(has_ipv6_audio) => has_ipv6_audio,
         Err(e) => {
             debug!("dropping peer state with a malformed payload: {}", e);
             return None;
@@ -2573,14 +2582,21 @@ fn peer_state_event(header: MessageHeader, buf: &[u8]) -> Option<OnEvent> {
 
     let node_state: NodeState = NodeState::from_payload(header.ident, &payload);
 
-    Some(OnEvent::PeerState(PeerStateMessageType {
-        node_state,
-        ttl: header.ttl,
-        expires_at: Some(Instant::now() + Duration::from_secs(u64::from(header.ttl))),
-        observation: None,
-        measurement_endpoint,
-        audio_endpoint,
-    }))
+    Some((
+        PeerStateMessageType {
+            node_state,
+            ttl: header.ttl,
+            expires_at: Some(Instant::now() + Duration::from_secs(u64::from(header.ttl))),
+            observation: None,
+            measurement_endpoint,
+            audio_endpoint,
+        },
+        has_ipv6_audio
+            && !payload
+                .entries
+                .iter()
+                .any(|entry| matches!(entry, PayloadEntry::AudioEndpointV4(_))),
+    ))
 }
 
 pub async fn receive_bye_bye(tx: Sender<OnEvent>, node_id: NodeId) {
@@ -4426,6 +4442,93 @@ mod tests {
         })
         .await
         .expect("absent endpoint wire round trip must complete");
+    }
+
+    #[tokio::test]
+    async fn ipv6_audio_observation_retains_the_published_ipv4_endpoint() {
+        use crate::discovery::peers::{GatewayObserver, PeerEvent, PeerStateChange};
+        use crate::link::{controller::SessionPeerCounter, sessions::SessionId, tempo::Tempo};
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (handoff, mut announcements) = tokio::sync::mpsc::channel(1);
+            let (observe, rx_observe) = tokio::sync::mpsc::channel(1);
+            let (notify, mut changes) = tokio::sync::mpsc::channel(1);
+            let peers = Arc::new(Mutex::new(Vec::new()));
+            let _observer = GatewayObserver::new(
+                rx_observe,
+                Arc::new(Mutex::new(PeerState::default())),
+                Arc::new(Mutex::new(SessionPeerCounter::default())),
+                notify,
+                peers.clone(),
+                Arc::new(Notify::new()),
+                None,
+            )
+            .await;
+            let routes = MeasurementRoutes::default();
+            let (route, _retire) = MeasurementRoute::test_fixture();
+            let node = NodeId::from_array([87; 8]);
+            let endpoint = "127.0.0.1:3001".parse().unwrap();
+            let mut peer = PeerState {
+                node_state: NodeState {
+                    node_id: node,
+                    session_id: SessionId(node),
+                    ..NodeState::default()
+                },
+                audio_endpoint: Some(endpoint),
+                ..PeerState::default()
+            };
+            for step in 0..3 {
+                if step == 1 {
+                    peer.audio_endpoint = None;
+                    peer.node_state.timeline.tempo = Tempo::new(121.0);
+                }
+                let mut payload = Payload::from(peer.clone()).encode().unwrap();
+                if step == 1 {
+                    payload.extend(b"aep6");
+                    payload.extend(18u32.to_be_bytes());
+                    payload.extend(std::net::Ipv6Addr::LOCALHOST.octets());
+                    payload.extend(3001u16.to_be_bytes());
+                }
+                queue_peer_state(
+                    &handoff,
+                    Instant::now(),
+                    MessageHeader {
+                        ident: node,
+                        ttl: 30,
+                        message_type: RESPONSE,
+                        group_id: 0,
+                    },
+                    &payload,
+                    Some((&routes, route.clone())),
+                );
+                let OnEvent::PeerState(state) = announcements.recv().await.unwrap().event else {
+                    panic!("expected peer state");
+                };
+                observe.send(PeerEvent::Observed(state)).await.unwrap();
+                let events: Vec<_> = changes
+                    .recv()
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .filter_map(|change| match change {
+                        PeerStateChange::AudioEndpoint(id, endpoint) => Some((id, endpoint)),
+                        _ => None,
+                    })
+                    .collect();
+                let expected = match step {
+                    0 => vec![(node, Some(endpoint))],
+                    1 => vec![],
+                    _ => vec![(node, None)],
+                };
+                assert_eq!(events, expected);
+                assert_eq!(
+                    peers.lock().unwrap()[0].peer_state.audio_endpoint,
+                    (step < 2).then_some(endpoint)
+                );
+            }
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]

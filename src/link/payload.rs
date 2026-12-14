@@ -119,14 +119,20 @@ fn wire_micros(time: Duration) -> Result<i64> {
 /// it's used: an entry must fit in what's left (with checked arithmetic, so a
 /// huge size can't wrap), and a known entry's declared size must be its real
 /// size, as upstream requires an entry to consume exactly its declared bytes.
-/// Unknown entries (and `aep6`) are skipped by their declared size. Trailing
-/// bytes too short for an entry header are ignored, as before.
-pub fn decode(payload: &mut Payload, mut data: &[u8]) -> Result<()> {
+/// Unknown entries (and `aep6`) are skipped by their declared size.
+pub fn decode(payload: &mut Payload, data: &[u8]) -> Result<()> {
+    decode_with_audio_family(payload, data).map(|_| ())
+}
+
+pub(crate) fn decode_with_audio_family(payload: &mut Payload, mut data: &[u8]) -> Result<bool> {
     use crate::link::error::Error;
 
-    while data.len() >= PAYLOAD_ENTRY_HEADER_SIZE {
-        let (header, _) =
-            encoding::decode_from_slice::<PayloadEntryHeader>(&data[..PAYLOAD_ENTRY_HEADER_SIZE])?;
+    let mut has_ipv6_audio = false;
+    while !data.is_empty() {
+        let header_bytes = data
+            .get(..PAYLOAD_ENTRY_HEADER_SIZE)
+            .ok_or(Error::Protocol("truncated payload entry header"))?;
+        let (header, _) = encoding::decode_from_slice::<PayloadEntryHeader>(header_bytes)?;
         let end = usize::try_from(header.size)
             .ok()
             .and_then(|size| PAYLOAD_ENTRY_HEADER_SIZE.checked_add(size))
@@ -189,6 +195,8 @@ pub fn decode(payload: &mut Payload, mut data: &[u8]) -> Result<()> {
                         "unexpected aep6 payload entry size {}, expected {}",
                         header.size, AUDIO_ENDPOINT_V6_SIZE
                     );
+                } else {
+                    has_ipv6_audio = true;
                 }
                 debug!("skipping unsupported aep6 (IPv6 audio endpoint) payload entry");
                 None
@@ -217,7 +225,7 @@ pub fn decode(payload: &mut Payload, mut data: &[u8]) -> Result<()> {
         data = &data[end..];
     }
 
-    Ok(())
+    Ok(has_ipv6_audio)
 }
 
 #[derive(Debug)]
@@ -590,7 +598,7 @@ mod tests {
     }
 
     #[test]
-    fn packet_compatibility_preserves_bounded_extensions_and_trailing_fragments() {
+    fn packet_compatibility_preserves_bounded_extensions_but_rejects_trailing_fragments() {
         let node = NodeId::from_array([7; 8]);
         let mut payload = Payload::from(NodeState {
             node_id: node,
@@ -622,13 +630,19 @@ mod tests {
         ] {
             let mut extension = PayloadEntryHeader { key, size }.encode().unwrap();
             extension.resize(extension.len() + size as usize, 0);
-            for trailing in 0..PAYLOAD_ENTRY_HEADER_SIZE {
-                let mut bytes = extension.clone();
-                bytes.extend_from_slice(&canonical);
-                bytes.extend_from_slice(&extension);
-                bytes.resize(bytes.len() + trailing, 0);
-                let decoded = crate::discovery::messages::parse_payload(&bytes).unwrap();
-                assert_eq!(decoded.encode().unwrap(), canonical);
+            let mut bytes = extension.clone();
+            bytes.extend_from_slice(&canonical);
+            bytes.extend_from_slice(&extension);
+            let decoded = crate::discovery::messages::parse_payload(&bytes).unwrap();
+            assert_eq!(decoded.encode().unwrap(), canonical);
+            for _ in 1..PAYLOAD_ENTRY_HEADER_SIZE {
+                bytes.push(0);
+                assert!(matches!(
+                    crate::discovery::messages::parse_payload(&bytes),
+                    Err(crate::link::error::Error::Protocol(
+                        "truncated payload entry header"
+                    ))
+                ));
             }
         }
     }
@@ -979,10 +993,14 @@ mod tests {
     }
 
     #[test]
-    fn payload_too_short_for_header_is_ok() {
-        // Data shorter than PAYLOAD_ENTRY_HEADER_SIZE should just return Ok with no entries
+    fn payload_too_short_for_header_is_rejected() {
         let mut decoded_payload = Payload::default();
-        decode(&mut decoded_payload, &[0u8; 3]).unwrap();
+        assert!(matches!(
+            decode(&mut decoded_payload, &[0u8; 3]),
+            Err(crate::link::error::Error::Protocol(
+                "truncated payload entry header"
+            ))
+        ));
         assert!(decoded_payload.entries.is_empty());
     }
 
