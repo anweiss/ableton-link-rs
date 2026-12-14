@@ -273,6 +273,10 @@ Received start/stop updates use that same cooperative commit boundary: no timing
 client state changes before every publication guard is acquired, and the ordered
 receive batch remains epoch-cancellable while waiting. An intervening join cannot
 cause a responder to publish a new identity with an old session's clock snapshot.
+Replacing an incarnation without changing its wire ID invalidates cached
+transport but retains peer membership and audio endpoints. Queued notifications
+require a matching live cache entry; a fresh advertisement can restore the same
+transport state without a peer-side toggle.
 
 Local commit ordering is checked before any authoritative state changes.
 `timeline::update_session_timeline_from_client` returns `Result<Timeline, CommitError>`;
