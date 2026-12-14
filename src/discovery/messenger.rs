@@ -3914,7 +3914,7 @@ mod tests {
                 assert!(peers.lock().unwrap().is_empty());
                 assert!(sessions.other_sessions.lock().unwrap().is_empty());
             }
-            events.send(PeerEvent::Observed(old)).await.unwrap();
+            events.send(PeerEvent::Observed(old.clone())).await.unwrap();
             let changes = rx_changes.recv().await.unwrap();
             assert!(!changes
                 .iter()
@@ -3942,12 +3942,35 @@ mod tests {
                     audio_endpoint: peer.audio_endpoint,
                 }
             };
-            events.send(PeerEvent::Observed(fresh)).await.unwrap();
+            events.send(PeerEvent::Observed(fresh.clone())).await.unwrap();
             let changes = rx_changes.recv().await.unwrap();
             assert!(matches!(
                 changes.as_slice(),
                 [PeerStateChange::SessionStartStopState(id, _, state)] if *id == session_id && *state == play
             ));
+
+            let mut older_transport = fresh;
+            older_transport.node_state.start_stop_state.is_playing = false;
+            older_transport.node_state.start_stop_state.timestamp -= chrono::Duration::microseconds(1);
+            older_transport.audio_endpoint = Some(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 20810));
+            let mut older = vec![older_transport];
+            // Managed ingress revokes the first observation on the next sighting.
+            if !managed {
+                old.node_state.start_stop_state.is_playing = false;
+                old.node_state.start_stop_state.timestamp += chrono::Duration::seconds(1);
+                older.push(old);
+            }
+            for older in older {
+                let expected_endpoint = older.audio_endpoint;
+                events.send(PeerEvent::Observed(older)).await.unwrap();
+                let changes = rx_changes.recv().await.unwrap();
+                assert!(matches!(
+                    changes.as_slice(),
+                    [PeerStateChange::AudioEndpoint(id, endpoint)]
+                        if *id == node && *endpoint == expected_endpoint
+                ));
+                assert_eq!(peers.lock().unwrap()[0].peer_state.start_stop_state(), play);
+            }
             task.abort();
             let _ = task.await;
           }
