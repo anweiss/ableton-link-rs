@@ -651,13 +651,17 @@ async fn receive_measurement_datagram(
     let mut retried = false;
     loop {
         tokio::task::consume_budget().await;
-        match socket.readable().await.and_then(|()| receive()) {
+        if let Err(error) = socket.readable().await {
+            debug!("measurement socket readiness failed: {}", error);
+            return None;
+        }
+        match receive() {
             Ok((size, _)) if size > MAX_MESSAGE_SIZE => retried = false,
             Ok(datagram) => return Some(datagram),
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
             Err(error) => {
                 #[cfg(windows)]
-                use windows_sys::Win32::Networking::WinSock::{WSAEMSGSIZE, WSAENETRESET};
+                use windows_sys::Win32::Networking::WinSock::WSAEMSGSIZE;
                 #[cfg(windows)]
                 if error.raw_os_error() == Some(WSAEMSGSIZE) {
                     // Winsock consumed the oversized datagram.
@@ -665,21 +669,7 @@ async fn receive_measurement_datagram(
                     continue;
                 }
                 debug!("failed to receive from measurement socket: {}", error);
-                // An asynchronous ICMP error need not invalidate an open UDP socket.
-                let transient = matches!(
-                    error.kind(),
-                    io::ErrorKind::Interrupted
-                        | io::ErrorKind::ConnectionReset
-                        | io::ErrorKind::ConnectionRefused
-                        | io::ErrorKind::HostUnreachable
-                        | io::ErrorKind::NetworkUnreachable
-                        | io::ErrorKind::NetworkDown
-                );
-                #[cfg(windows)]
-                let transient = transient || error.raw_os_error() == Some(WSAENETRESET);
-                if !transient {
-                    return None;
-                }
+                // Receive errors do not establish that the registered socket is unusable.
                 if mem::replace(&mut retried, true) {
                     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
                 }
@@ -1581,7 +1571,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn measurement_receive_recovers_from_packet_local_network_errors() {
+    async fn measurement_receive_recovers_from_read_errors() {
         let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let failures = [
@@ -1589,6 +1579,7 @@ mod tests {
             io::Error::from(io::ErrorKind::HostUnreachable),
             io::Error::from(io::ErrorKind::NetworkUnreachable),
             io::Error::from(io::ErrorKind::NetworkDown),
+            io::Error::from(io::ErrorKind::OutOfMemory),
             #[cfg(windows)]
             io::Error::from_raw_os_error(windows_sys::Win32::Networking::WinSock::WSAENETRESET),
         ];
