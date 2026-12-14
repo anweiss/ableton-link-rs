@@ -278,7 +278,9 @@ panic recovery; this is not a blanket guarantee for every API or invalid state:
   and `link::pingresponder::parse_message_header` return
   `Err(Error::Protocol("invalid message size" | "invalid protocol header"))`, and
   `discovery::messages::parse_payload` returns `Error::Protocol("truncated payload entry")` for
-  an entry that announces more bytes than follow. The receive loops drop what doesn't parse.
+  an entry that announces more bytes than follow or `Error::Protocol("truncated payload entry header")`
+  for a partial header. LinkAudio also rejects incomplete counted lists and trailing bytes in
+  entries it consumes. The receive loops drop what doesn't parse.
 - Timeline and start/stop timestamp encoders use saturating microsecond conversions.
   The `HostTime`, `GhostTime`, and `PrevGhostTime` payload entry encoders instead return
   `Error::Protocol("time out of range")` for times outside the wire format's range.

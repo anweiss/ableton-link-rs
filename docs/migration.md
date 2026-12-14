@@ -118,10 +118,15 @@ or mislabel an existing supported entry. There is no wire-version change.
 Fully present unknown entries still skip by their declared size, including
 zero-length entries. Bounded unsupported `aep6` entries still skip even with an
 unexpected size (with a warning); they are not decoded as IPv4 endpoints.
-Trailing fragments shorter than the eight-byte entry header are still ignored.
+Trailing fragments of one to seven bytes now fail with
+`truncated payload entry header`. An empty payload is still valid.
 Regression coverage checks all eight supported entry types, bounded extensions
-around a canonical payload, and every trailing-fragment length from zero to
-seven bytes.
+around a canonical payload, and every partial-header length.
+
+LinkAudio likewise rejects partial headers, recognized entries with trailing
+body data, and counted lists missing declared elements. Handlers drop malformed
+payloads before updating channel state or replying. Fully framed unknown
+extensions still skip, and outgoing layouts are unchanged.
 
 Stock discovery, measurement and PING receive paths discard a payload that
 fails parsing. Direct callers of `payload::decode(&mut payload, bytes)` must
@@ -130,9 +135,10 @@ can already have been appended. `parse_payload` returns no partial payload.
 
 ## Breaking managed-event and measurement identity changes
 
-- `PeerStateMessageType` literals add `expires_at` and `observation`. Standalone
-  callers use `None` for both. Managed forwarders must preserve the original deadline,
-  opaque `Arc<PeerObservation>` and advertised `ttl`; never regenerate any of them.
+- `PeerStateMessageType` literals add `expires_at` and `observation`. Callers
+  constructing their own messages use `None` for both. Forwarders must preserve
+  the original deadline, opaque `Arc<PeerObservation>` and advertised `ttl`;
+  standalone decoding can also attach metadata for an IPv6-only audio announcement.
   A true zero TTL withdraws existing state. Managed BYEBYE is normalized to this
   zero-TTL peer-state event; standalone `receive_bye_bye` still emits `OnEvent::Byebye`.
 - `PeerEvent::Observed(PeerStateMessageType)` carries positive gateway announcements

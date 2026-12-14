@@ -102,6 +102,9 @@ buffering with startup/recovery prefill and smoothed discontinuities.
 - [Upstream automation](docs/upstream-automation.md): porting, review gates and release setup
 - [Changelog](CHANGELOG.md)
 
+Custom packet producers should follow the [payload validation rules](docs/migration.md#stricter-packet-validation);
+malformed Link and LinkAudio payloads are dropped without changing the wire format.
+
 The port aims to interoperate with the official C++ Link library. Platform
 evidence and unresolved guarantees are documented above; local NIC capture is
 not independent peer receipt.

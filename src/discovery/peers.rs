@@ -25,7 +25,8 @@ pub struct PeerStateMessageType {
     pub ttl: u8,
     /// Original receive deadline. None preserves standalone caller TTL semantics.
     pub expires_at: Option<tokio::time::Instant>,
-    /// Preserve managed ordering/ingress ownership when forwarding. None for standalone messages.
+    /// Opaque receive metadata. Preserve it when forwarding; use None for
+    /// messages constructed by the caller.
     pub observation: Option<Arc<super::messenger::PeerObservation>>,
     pub measurement_endpoint: Option<SocketAddrV4>,
     pub audio_endpoint: Option<SocketAddrV4>,
