@@ -879,6 +879,22 @@ mod tests {
     }
 
     #[test]
+    fn raw_audio_buffer_accepts_exact_body_and_rejects_an_appended_byte() {
+        let buffer = valid_buffer();
+        let mut bytes = buffer.encode_raw();
+        let decoded = AudioBuffer::decode_raw(&bytes).unwrap();
+        assert_eq!(decoded.channel_id, buffer.channel_id);
+        assert_eq!(decoded.num_frames(), 2);
+        assert_eq!(decoded.bytes, buffer.bytes);
+
+        bytes.push(0);
+        assert!(matches!(
+            AudioBuffer::decode_raw(&bytes),
+            Err(AudioError::Invalid("payload entry has trailing bytes"))
+        ));
+    }
+
+    #[test]
     fn audio_buffer_rejects_zero_sample_rate() {
         let mut buffer = valid_buffer();
         buffer.sample_rate = 0;
