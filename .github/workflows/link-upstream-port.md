@@ -380,8 +380,9 @@ Otherwise, take the next item off the backlog:
 5. Skip an item, and move to the next one, if any of these hold:
    - It is `risk: api-break`. Those need a maintainer to decide. Comment on that
      item's tracking issue (see step 7) rather than porting it.
-   - It is `risk: wire-format` **and** upstream shipped no test for it that you can
-     port as concrete byte-level expectations. See the wire-format rule below.
+   - It is `risk: wire-format` **and** you can neither port concrete byte-level
+     expectations from upstream tests nor derive and show them from upstream's
+     encoder. See the wire-format rule below.
    - It has a non-empty **`blocked_on`** field. That field means the item needs a
      design decision before any of it can be written, and it names the decision.
      Comment on its tracking issue as above — that comment **must end with the

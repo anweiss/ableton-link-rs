@@ -23,7 +23,7 @@ that list is the highest-value part of reviewing one of these PRs.
 | Workflow | Cadence | What it does |
 | --- | --- | --- |
 | `link-upstream-watch.md` | Weekly, Monday | Triages upstream commits landed since the pin and proposes a pull request against [`.github/upstream-backlog.toml`](../.github/upstream-backlog.toml) |
-| `link-upstream-port.md` | Weekly, Thursday | Takes the earliest outstanding backlog item it can actually port — skipping ones that are `blocked_on` a design decision, `api-break`, or wire-format without a portable byte-level test — ports it, runs the full CI suite, and opens a draft PR |
+| `link-upstream-port.md` | Weekly, Thursday | Takes the earliest outstanding backlog item it can actually port, skipping items blocked on a design decision, API breaks, and wire changes without concrete bytes from upstream tests or derived from the upstream encoder. It ports the item, runs CI, and opens a draft PR. |
 | `upstream-backlog-issues.yml` | On pushes touching the backlog file, plus daily | Reconciles one tracking issue per outstanding backlog item from the file. Deterministic `github-script`, not an agent |
 | `auto-merge-upstream-port.yml` | On upstream PR events and pushes to main | Marks a qualifying port or backlog-only triage PR ready for review and enables auto-merge once the review loop signs off |
 | `copilot-review-loop.yml` | On watch/port/fix workflow completion, plus a five-minute scheduled sweep | Requests Copilot review, routes findings to the appropriate fix agent, and signs off the reviewed head; also approves held CI runs on same-repository bot branches |
