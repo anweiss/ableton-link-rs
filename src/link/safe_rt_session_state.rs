@@ -4,10 +4,10 @@ use std::sync::{Mutex, RwLock, TryLockError};
 use super::error::CommitError;
 use super::{
     sessions::SessionId,
-    state::{ClientStartStopState, ClientState, StampedArrangementTimeline},
+    state::{ClientStartStopState, ClientState},
     timeline::Timeline,
 };
-use crate::link::{ClientProposal, IncomingClientState};
+use crate::link::IncomingClientState;
 
 /// Copyable request identity, recoverable from its owning handler if lost.
 /// Dropping copies does not cancel a request or acknowledge its result.
@@ -48,7 +48,7 @@ pub enum AudioCaptureError {
 #[derive(Default)]
 struct PendingUpdate {
     sequence: u64,
-    incoming: Option<ClientProposal>,
+    incoming: Option<IncomingClientState>,
     result: Option<Result<(), CommitError>>,
     origin: Option<super::sessions::SessionEditOrigin>,
 }
@@ -61,7 +61,6 @@ pub struct RtClientState {
     /// [`ClientState::timeline_session_id`].
     pub timeline_session_id: SessionId,
     pub start_stop_state: ClientStartStopState,
-    pub arrangement_timeline: Option<StampedArrangementTimeline>,
 }
 
 impl From<ClientState> for RtClientState {
@@ -70,7 +69,6 @@ impl From<ClientState> for RtClientState {
             timeline: client_state.timeline,
             timeline_session_id: client_state.timeline_session_id,
             start_stop_state: client_state.start_stop_state,
-            arrangement_timeline: client_state.arrangement_timeline,
         }
     }
 }
@@ -81,7 +79,6 @@ impl From<RtClientState> for ClientState {
             timeline: rt_state.timeline,
             timeline_session_id: rt_state.timeline_session_id,
             start_stop_state: rt_state.start_stop_state,
-            arrangement_timeline: rt_state.arrangement_timeline,
         }
     }
 }
@@ -224,12 +221,12 @@ impl SafeRtSessionStateHandler {
         &self,
         incoming_state: IncomingClientState,
     ) -> Result<AudioCommitTicket, AudioQueueError> {
-        self.update_rt_client_state_from_origin(incoming_state.into(), None)
+        self.update_rt_client_state_from_origin(incoming_state, None)
     }
 
     pub(crate) fn update_rt_client_state_from_origin(
         &self,
-        incoming_state: ClientProposal,
+        incoming_state: IncomingClientState,
         origin: Option<super::sessions::SessionEditOrigin>,
     ) -> Result<AudioCommitTicket, AudioQueueError> {
         let queue = self.queue_id.ok_or(AudioQueueError::TicketExhausted)?;
@@ -263,7 +260,7 @@ impl SafeRtSessionStateHandler {
                     queue,
                     sequence: pending.sequence,
                 },
-                incoming.state,
+                incoming,
             )
         })
     }
@@ -272,7 +269,7 @@ impl SafeRtSessionStateHandler {
         &self,
     ) -> Option<(
         AudioCommitTicket,
-        ClientProposal,
+        IncomingClientState,
         Option<super::sessions::SessionEditOrigin>,
     )> {
         let queue = self.queue_id?;
@@ -388,7 +385,6 @@ mod tests {
                 time: Duration::zero(),
                 timestamp: Duration::zero(),
             },
-            arrangement_timeline: None,
         }
     }
 

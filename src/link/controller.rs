@@ -21,16 +21,13 @@ use super::{
     ghostxform::GhostXForm,
     node::{NodeId, NodeState},
     sessions::{Session, SessionId, SessionMeasurement, Sessions},
-    state::{
-        ArrangementSync, ArrangementTimeline, ClientArrangementTimeline, ClientStartStopState,
-        ClientState, SessionState, StartStopState,
-    },
+    state::{ClientStartStopState, ClientState, SessionState, StartStopState},
     tempo,
     timeline::{
         clamp_tempo, update_client_timeline_from_session, update_session_timeline_from_client,
         Timeline,
     },
-    AudioEndpointCallback, ClientProposal, IncomingClientState, TempoCallback,
+    AudioEndpointCallback, IncomingClientState, TempoCallback,
 };
 
 /// Start/stop gate for the background dispatch loops (measurement results,
@@ -615,7 +612,6 @@ impl Controller {
                 session_id,
                 timeline,
                 start_stop_state: StartStopState::default(),
-                arrangement_timeline: None,
             },
             measurement_endpoint: None,
             audio_endpoint: None,
@@ -781,16 +777,11 @@ impl Controller {
                                 &s_stop_sync_enabled_loop, &discovery_loop, clock, &tempo_cb_loop,
                             ).await;
                         }
-                        change @ (PeerStateChange::SessionStartStopState(
+                        PeerStateChange::SessionStartStopState(
                             peer_session,
                             peer_timeline,
                             peer_start_stop_state,
-                        ) | PeerStateChange::SessionArrangement(
-                            peer_session,
-                            peer_timeline,
-                            peer_start_stop_state,
-                            _,
-                        )) => {
+                        ) => {
                             // handle_start_stop_state_from_session
 
                             info!(
@@ -802,12 +793,7 @@ impl Controller {
                                 );
 
                             apply_received_start_stop(
-                                *peer_session, *peer_timeline, *peer_start_stop_state,
-                                match change {
-                                    PeerStateChange::SessionArrangement(_, _, _, arrangement) => Some(*arrangement),
-                                    _ => None,
-                                },
-                                &sessions_loop,
+                                *peer_session, *peer_timeline, *peer_start_stop_state, &sessions_loop,
                                 &peer_state_loop, &s_state_loop, &c_state_loop,
                                 &s_stop_sync_enabled_loop, &discovery_loop, clock, &tempo_cb_loop,
                             ).await;
@@ -1021,24 +1007,13 @@ impl Controller {
         &self,
         client_state: IncomingClientState,
     ) -> Result<(), super::error::CommitError> {
-        self.commit_client_state(client_state.into(), None).await
+        self.commit_client_state(client_state, None).await
     }
 
     /// Capture coherent accepted state and opaque provenance using only try_lock.
     pub fn capture_client_state(
         &self,
     ) -> Option<(ClientState, super::sessions::SessionEditOrigin)> {
-        let (client, origin, mode) = self.capture_raw_client_state()?;
-        Some((mode.resolve(client), origin))
-    }
-
-    pub(crate) fn capture_raw_client_state(
-        &self,
-    ) -> Option<(
-        ClientState,
-        super::sessions::SessionEditOrigin,
-        ArrangementSync,
-    )> {
         let current = try_state(&self.sessions.current)?;
         let published = try_state(&self.sessions.published)?;
         let session = try_state(&self.session_state)?;
@@ -1048,10 +1023,7 @@ impl Controller {
             && current.timeline == session.timeline
             && current.measurement.x_form == session.ghost_x_form
         {
-            let mode = self.arrangement_sync();
-            let mut origin = current.edit_origin()?;
-            origin.arrangement_sync = mode;
-            Some((*client, origin, mode))
+            Some((*client, current.edit_origin()?))
         } else {
             None
         }
@@ -1063,21 +1035,12 @@ impl Controller {
         client_state: IncomingClientState,
         origin: &super::sessions::SessionEditOrigin,
     ) -> Result<(), super::error::CommitError> {
-        self.commit_client_state(client_state.into(), Some(origin))
-            .await
-    }
-
-    pub(crate) async fn set_proposal_checked(
-        &self,
-        proposal: ClientProposal,
-        origin: &super::sessions::SessionEditOrigin,
-    ) -> Result<(), super::error::CommitError> {
-        self.commit_client_state(proposal, Some(origin)).await
+        self.commit_client_state(client_state, Some(origin)).await
     }
 
     async fn commit_client_state(
         &self,
-        proposal: ClientProposal,
+        client_state: IncomingClientState,
         origin: Option<&super::sessions::SessionEditOrigin>,
     ) -> Result<(), super::error::CommitError> {
         loop {
@@ -1091,7 +1054,7 @@ impl Controller {
                     &self.session_peer_counter,
                     &self.start_stop_sync_enabled,
                     &self.discovery,
-                    |state| state.client_edit_from_origin(proposal, self.clock, origin),
+                    |state| state.client_edit_from_origin(&client_state, self.clock, origin),
                 )
             })
             .await;
@@ -1122,42 +1085,16 @@ impl Controller {
     }
 
     pub fn is_start_stop_sync_enabled(&self) -> bool {
-        self.is_arrangement_sync_enabled()
-            || self
-                .start_stop_sync_enabled
-                .try_lock()
-                .is_ok_and(|enabled| *enabled)
+        self.start_stop_sync_enabled
+            .try_lock()
+            .map(|enabled| *enabled)
+            .unwrap_or(false)
     }
 
     pub fn enable_start_stop_sync(&mut self, enable: bool) {
-        let mut sync_enabled = crate::sync::lock(&self.start_stop_sync_enabled);
-        if !enable {
-            self.set_arrangement_sync(false);
+        if let Ok(mut sync_enabled) = self.start_stop_sync_enabled.try_lock() {
+            *sync_enabled = enable;
         }
-        *sync_enabled = enable;
-    }
-
-    pub(crate) fn arrangement_sync(&self) -> ArrangementSync {
-        ArrangementSync(self.sessions.arrangement_sync.load(Ordering::Acquire))
-    }
-
-    pub fn is_arrangement_sync_enabled(&self) -> bool {
-        self.arrangement_sync().enabled()
-    }
-
-    pub fn enable_arrangement_sync(&mut self, enable: bool) {
-        let mut sync_enabled = crate::sync::lock(&self.start_stop_sync_enabled);
-        if enable {
-            *sync_enabled = true;
-        }
-        self.set_arrangement_sync(enable);
-    }
-
-    fn set_arrangement_sync(&self, enable: bool) {
-        self.sessions.arrangement_sync.store(
-            self.arrangement_sync().with_enabled(enable).0,
-            Ordering::Release,
-        );
     }
 
     pub fn num_peers(&self) -> usize {
@@ -1242,7 +1179,6 @@ struct SessionCommit<'a> {
     client: &'a mut ClientState,
     counter: &'a mut SessionPeerCounter,
     sync_enabled: bool,
-    arrangement_sync: ArrangementSync,
     responder_id: &'a mut SessionId,
     responder_form: &'a mut GhostXForm,
     gateway_peer: Option<&'a mut PeerState>,
@@ -1287,7 +1223,6 @@ fn try_session_commit<R>(
         client: &mut client,
         counter: &mut counter,
         sync_enabled: *sync_enabled,
-        arrangement_sync: ArrangementSync(sessions.arrangement_sync.load(Ordering::Acquire)),
         responder_id: &mut responder_id,
         responder_form: &mut responder_form,
         gateway_peer: gateway_peer.as_deref_mut(),
@@ -1299,7 +1234,6 @@ impl SessionCommit<'_> {
         *self.published = self.current.clone();
         self.peer.node_state.timeline = self.session.timeline;
         self.peer.node_state.start_stop_state = self.session.start_stop_state;
-        self.peer.node_state.arrangement_timeline = self.session.arrangement_timeline;
         *self.responder_id = self.peer.session_id();
         *self.responder_form = self.session.ghost_x_form;
         if let Some(peer) = &mut self.gateway_peer {
@@ -1342,9 +1276,7 @@ impl SessionCommit<'_> {
         };
         let mut session = *self.session;
         let mut client = *self.client;
-        client.fold_arrangement();
         session.start_stop_state = StartStopState::default();
-        session.arrangement_timeline = None;
         let changed = match update_timing_guarded(
             &mut session,
             &mut client,
@@ -1400,16 +1332,13 @@ impl SessionCommit<'_> {
         }
         let session = self.current.clone();
         let before = *self.client;
-        let mut client = self.arrangement_sync.resolve(before);
-        let changed = match update_arrangement_timing(
+        let changed = match update_timing_guarded(
             self.session,
-            &mut client,
+            self.client,
             session.timeline,
             session.measurement.x_form,
             clock,
             self.sync_enabled,
-            self.arrangement_sync,
-            before.timeline,
             session.session_id,
         ) {
             Ok(changed) => changed,
@@ -1418,8 +1347,7 @@ impl SessionCommit<'_> {
                 return Err(error);
             }
         };
-        *self.client = client;
-        if client != before {
+        if *self.client != before {
             self.invalidate_client_captures();
         }
         self.publish_discovery();
@@ -1428,22 +1356,17 @@ impl SessionCommit<'_> {
 
     #[cfg(test)]
     fn client_edit(&mut self, incoming: &IncomingClientState, clock: Clock) -> ClientCommit {
-        self.client_edit_from_origin((*incoming).into(), clock, None)
+        self.client_edit_from_origin(incoming, clock, None)
     }
 
     fn client_edit_from_origin(
         &mut self,
-        proposal: ClientProposal,
+        incoming: &IncomingClientState,
         clock: Clock,
         origin: Option<&super::sessions::SessionEditOrigin>,
     ) -> ClientCommit {
-        use super::error::CommitError;
-
-        let incoming = proposal.state;
-        if origin.is_some_and(|origin| {
-            !origin.matches(self.current) || origin.arrangement_sync != self.arrangement_sync
-        }) {
-            return ClientCommit::Rejected(CommitError::StaleClientState);
+        if origin.is_some_and(|origin| !origin.matches(self.current)) {
+            return ClientCommit::Rejected(super::error::CommitError::StaleClientState);
         }
         if !self.published.matches(self.current)
             || self.current.session_id != self.peer.session_id()
@@ -1455,103 +1378,71 @@ impl SessionCommit<'_> {
         // Calculation and installation share the publication/ownership guards;
         // no A-domain edit can be installed into a pending B incarnation.
         let key = self.current.key();
-        let mut session = *self.session;
-        let mut client = self.arrangement_sync.resolve(*self.client);
-        let mut changed = None;
         let target = match incoming.timeline {
-            Some(timeline) => {
-                client.timeline = clamp_tempo(timeline);
-                let target = match update_session_timeline_from_client(
-                    self.current.timeline,
-                    client.timeline,
-                    incoming.timeline_timestamp,
-                    session.ghost_x_form,
-                ) {
-                    Ok(target) => target,
-                    Err(error) => return ClientCommit::Rejected(error),
-                };
-                let x_form = session.ghost_x_form;
-                changed = match update_arrangement_timing(
-                    &mut session,
-                    &mut client,
-                    target,
-                    x_form,
-                    clock,
-                    self.sync_enabled,
-                    self.arrangement_sync,
-                    self.client.timeline,
-                    key.session_id,
-                ) {
-                    Ok(changed) => changed,
-                    Err(error) => return ClientCommit::Rejected(error),
-                };
-                Some(target)
+            Some(timeline) => match update_session_timeline_from_client(
+                self.current.timeline,
+                clamp_tempo(timeline),
+                incoming.timeline_timestamp,
+                self.session.ghost_x_form,
+            ) {
+                Ok(target) => Some(target),
+                Err(error) => return ClientCommit::Rejected(error),
+            },
+            None => None,
+        };
+        let proposed_start_stop = match incoming.start_stop_state {
+            Some(state) => {
+                if state.timestamp <= self.client.start_stop_state.timestamp {
+                    return ClientCommit::Rejected(super::error::CommitError::StaleClientState);
+                }
+                if self.sync_enabled {
+                    let Some(successor) =
+                        super::micros(self.session.start_stop_state.timestamp).checked_add(1)
+                    else {
+                        return ClientCommit::Rejected(
+                            super::error::CommitError::StartStopTimestampExhausted,
+                        );
+                    };
+                    let mut mapped = map_start_stop_state_from_client_to_session(
+                        state,
+                        target.unwrap_or(self.session.timeline),
+                        self.session.ghost_x_form,
+                    );
+                    mapped.timestamp = chrono::Duration::microseconds(
+                        super::micros(mapped.timestamp).max(successor),
+                    );
+                    Some(mapped)
+                } else {
+                    None
+                }
             }
             None => None,
         };
-        let arrangement = proposal
-            .arrangement
-            .filter(|_| self.arrangement_sync.enabled());
-        let arrangement_floor = session
-            .arrangement_timeline
-            .map(|prior| super::micros(prior.timestamp));
-        if let Some(state) = incoming.start_stop_state {
-            if state.timestamp <= self.client.start_stop_state.timestamp {
-                return ClientCommit::Rejected(CommitError::StaleClientState);
+        let prepared = if let Some(timeline) = incoming.timeline {
+            let mut session = *self.session;
+            let mut client = *self.client;
+            client.timeline = clamp_tempo(timeline);
+            match update_timing_guarded(
+                &mut session,
+                &mut client,
+                target.expect("timeline preflight succeeded"),
+                self.session.ghost_x_form,
+                clock,
+                self.sync_enabled,
+                key.session_id,
+            ) {
+                Ok(changed) => Some((session, client, changed)),
+                Err(error) => return ClientCommit::Rejected(error),
             }
-            client.start_stop_state = state;
-            if self.sync_enabled {
-                // A classic-only local command must also outrun any relayed
-                // arrangement, so that the lingering artl cannot authorize it.
-                let floor = super::micros(session.start_stop_state.timestamp)
-                    .max(arrangement_floor.unwrap_or(i64::MIN));
-                let Some(successor) = floor.checked_add(1) else {
-                    return ClientCommit::Rejected(CommitError::StartStopTimestampExhausted);
-                };
-                let mut mapped = map_start_stop_state_from_client_to_session(
-                    state,
-                    session.timeline,
-                    session.ghost_x_form,
-                );
-                mapped.timestamp =
-                    Duration::microseconds(super::micros(mapped.timestamp).max(successor));
-                session.start_stop_state = mapped;
-                if self.arrangement_sync.enabled() && arrangement.is_none() {
-                    if let Some(lingering) = &mut session.arrangement_timeline {
-                        lingering.timestamp = mapped.timestamp;
-                    }
-                }
-            }
+        } else {
+            None
+        };
+        let mut changed = None;
+        if incoming.timeline.is_some() || incoming.start_stop_state.is_some() {
+            self.current.invalidate_edit_origin();
         }
-        if let Some(local) = arrangement {
-            let mut mapped = map_arrangement_to_session(local, &session, &client.timeline);
-            mapped.timestamp = if self.sync_enabled && incoming.start_stop_state.is_some() {
-                session.start_stop_state.timestamp
-            } else {
-                let successor = match arrangement_floor {
-                    Some(floor) => match floor.checked_add(1) {
-                        Some(successor) => successor,
-                        None => {
-                            return ClientCommit::Rejected(
-                                CommitError::ArrangementTimestampExhausted,
-                            )
-                        }
-                    },
-                    None => i64::MIN,
-                };
-                Duration::microseconds(super::micros(mapped.timestamp).max(successor))
-            };
-            session.arrangement_timeline = Some(mapped);
-            client.arrangement_timeline = Some(self.arrangement_sync.stamp(local));
-        }
-        if incoming.timeline.is_some()
-            || incoming.start_stop_state.is_some()
-            || arrangement.is_some()
-            || client != *self.client
-        {
-            self.invalidate_client_captures();
-        }
-        if let Some(target) = target {
+        if incoming.timeline.is_some() {
+            let target = target.expect("timeline preflight succeeded");
             self.current.set_timeline(target);
             for other in self.others.iter_mut().filter(|other| key.matches(other)) {
                 other.timeline = target;
@@ -1564,9 +1455,21 @@ impl SessionCommit<'_> {
             {
                 peer.peer_state.node_state.timeline = target;
             }
+            let (session, client, tempo) =
+                prepared.expect("client composition preflight succeeded");
+            *self.session = session;
+            *self.client = client;
+            changed = tempo;
         }
-        *self.session = session;
-        *self.client = client;
+        if let Some(state) = incoming.start_stop_state {
+            self.client.start_stop_state = state;
+            for other in self.others.iter_mut().filter(|other| key.matches(other)) {
+                other.edit_revision = self.current.edit_revision;
+            }
+            if let Some(mapped) = proposed_start_stop {
+                self.session.start_stop_state = mapped;
+            }
+        }
         self.publish_discovery();
         ClientCommit::Complete(changed)
     }
@@ -1576,7 +1479,6 @@ impl SessionCommit<'_> {
         source: SessionId,
         advertised: Timeline,
         incoming: StartStopState,
-        arrangement: Option<ArrangementTimeline>,
         clock: Clock,
     ) -> ClientCommit {
         if source != self.current.session_id {
@@ -1589,24 +1491,50 @@ impl SessionCommit<'_> {
         {
             return ClientCommit::WaitingForPublication;
         }
-        if !matches_advertised_timing(advertised, self.session.timeline) {
+        let advertised = clamp_tempo(advertised);
+        if advertised.beat_origin != self.session.timeline.beat_origin
+            || advertised.tempo.period_micros() != self.session.timeline.tempo.period_micros()
+            || super::micros(advertised.time_origin)
+                != super::micros(self.session.timeline.time_origin)
+        {
             return ClientCommit::Complete(None);
         }
-        let mut client = self.arrangement_sync.resolve(*self.client);
-        if apply_peer_transport(
-            self.session,
-            &mut client,
-            incoming,
-            arrangement,
-            self.sync_enabled,
-            self.arrangement_sync,
-            clock,
-        ) {
-            self.invalidate_client_captures();
-            *self.client = client;
-            self.publish_discovery();
+        if incoming.timestamp <= self.session.start_stop_state.timestamp {
+            return ClientCommit::Complete(None);
         }
-        ClientCommit::Complete(None)
+        let mut session = *self.session;
+        let mut client = *self.client;
+        session.start_stop_state = incoming;
+        let changed = match update_timing_guarded(
+            &mut session,
+            &mut client,
+            self.current.timeline,
+            self.current.measurement.x_form,
+            clock,
+            self.sync_enabled,
+            source,
+        ) {
+            Ok(changed) => changed,
+            Err(error) => return ClientCommit::Rejected(error),
+        };
+        if self.sync_enabled {
+            let observation = clock.micros().max(client.start_stop_state.timestamp);
+            client.start_stop_state = map_start_stop_state_from_session_to_client(
+                incoming,
+                session.timeline,
+                session.ghost_x_form,
+            );
+            client.start_stop_state.timestamp = observation;
+        }
+        self.current.invalidate_edit_origin();
+        let key = self.current.key();
+        for other in self.others.iter_mut().filter(|other| key.matches(other)) {
+            other.edit_revision = self.current.edit_revision;
+        }
+        *self.session = session;
+        *self.client = client;
+        self.publish_discovery();
+        ClientCommit::Complete(changed)
     }
 
     fn join(
@@ -1625,23 +1553,18 @@ impl SessionCommit<'_> {
             return self.reset(clock);
         }
         let mut session_state = *self.session;
-        let mut client = self.arrangement_sync.resolve(*self.client);
-        let joined_new_session = !self.published.matches(&session);
-        if joined_new_session {
-            client.fold_arrangement();
+        let mut client = *self.client;
+        if self.peer.session_id() != session.session_id {
             session_state.start_stop_state = StartStopState::default();
-            session_state.arrangement_timeline = None;
         }
         let before = *self.client;
-        let changed = match update_arrangement_timing(
+        let changed = match update_timing_guarded(
             &mut session_state,
             &mut client,
             session.timeline,
             session.measurement.x_form,
             clock,
             self.sync_enabled,
-            self.arrangement_sync,
-            before.timeline,
             session.session_id,
         ) {
             Ok(changed) => changed,
@@ -1650,47 +1573,6 @@ impl SessionCommit<'_> {
                 return Err(error);
             }
         };
-        if joined_new_session {
-            // An announcement can be observed before measurement publishes the
-            // new identity. Reoffer its matching transport/arrangement now.
-            let matching = self
-                .peers
-                .iter()
-                .map(|peer| &peer.peer_state)
-                .filter(|peer| {
-                    peer.session_id() == session.session_id
-                        && matches_advertised_timing(peer.timeline(), session_state.timeline)
-                });
-            let newest_arrangement = matching
-                .clone()
-                .filter_map(|peer| peer.arrangement_timeline())
-                .max_by_key(|arrangement| arrangement.timestamp);
-            if let Some(arrangement) = newest_arrangement {
-                if let Some(latest) = matching.max_by_key(|peer| {
-                    let transport = peer.start_stop_state();
-                    (
-                        transport.timestamp,
-                        carries_arrangement(peer.arrangement_timeline(), transport),
-                    )
-                }) {
-                    apply_peer_transport(
-                        &mut session_state,
-                        &mut client,
-                        latest.start_stop_state(),
-                        latest.arrangement_timeline(),
-                        self.sync_enabled,
-                        self.arrangement_sync,
-                        clock,
-                    );
-                }
-                apply_peer_arrangement(
-                    &mut session_state,
-                    &mut client,
-                    arrangement,
-                    self.arrangement_sync,
-                );
-            }
-        }
         self.peer.node_state.session_id = session.session_id;
         *self.session = session_state;
         *self.client = client;
@@ -1742,7 +1624,6 @@ async fn apply_received_start_stop(
     source: SessionId,
     advertised: Timeline,
     incoming: StartStopState,
-    arrangement: Option<ArrangementTimeline>,
     sessions: &Sessions,
     peer: &Arc<Mutex<PeerState>>,
     session: &Arc<Mutex<SessionState>>,
@@ -1763,7 +1644,7 @@ async fn apply_received_start_stop(
                 &discovery.session_peer_counter,
                 sync,
                 discovery,
-                |state| state.received_start_stop(source, advertised, incoming, arrangement, clock),
+                |state| state.received_start_stop(source, advertised, incoming, clock),
             )
         })
         .await;
@@ -2007,163 +1888,6 @@ fn update_timing_guarded(
     Ok((old.tempo != timeline.tempo).then_some(timeline.tempo))
 }
 
-fn matches_advertised_timing(advertised: Timeline, accepted: Timeline) -> bool {
-    let advertised = clamp_tempo(advertised);
-    advertised.beat_origin == accepted.beat_origin
-        && advertised.tempo.period_micros() == accepted.tempo.period_micros()
-        && super::micros(advertised.time_origin) == super::micros(accepted.time_origin)
-}
-
-fn carries_arrangement(
-    arrangement: Option<ArrangementTimeline>,
-    transport: StartStopState,
-) -> bool {
-    arrangement.is_some_and(|arrangement| arrangement.timestamp >= transport.timestamp)
-}
-
-fn apply_peer_transport(
-    session: &mut SessionState,
-    client: &mut ClientState,
-    transport: StartStopState,
-    arrangement: Option<ArrangementTimeline>,
-    sync: bool,
-    mode: ArrangementSync,
-    clock: Clock,
-) -> bool {
-    let newer_transport = transport.timestamp > session.start_stop_state.timestamp;
-    // Transport may arrive via a legacy relay first. Its matching arrangement
-    // can subsequently authorize the exact same event, but not an older one.
-    let matching_transport = transport == session.start_stop_state
-        && arrangement.is_some_and(|arrangement| arrangement.timestamp == transport.timestamp);
-    if newer_transport {
-        session.start_stop_state = transport;
-    }
-    let mut changed = newer_transport;
-    if sync
-        && (newer_transport || matching_transport)
-        && (!mode.enabled() || carries_arrangement(arrangement, transport))
-    {
-        let mut mapped = map_start_stop_state_from_session_to_client(
-            transport,
-            session.timeline,
-            session.ghost_x_form,
-        );
-        if newer_transport
-            || mapped.is_playing != client.start_stop_state.is_playing
-            || mapped.time != client.start_stop_state.time
-        {
-            mapped.timestamp = clock.micros().max(client.start_stop_state.timestamp);
-            client.start_stop_state = mapped;
-            changed = true;
-        }
-    }
-    if let Some(arrangement) = arrangement {
-        changed |= apply_peer_arrangement(session, client, arrangement, mode);
-    }
-    changed
-}
-
-fn apply_peer_arrangement(
-    session: &mut SessionState,
-    client: &mut ClientState,
-    arrangement: ArrangementTimeline,
-    mode: ArrangementSync,
-) -> bool {
-    if session
-        .arrangement_timeline
-        .is_some_and(|current| current.timestamp >= arrangement.timestamp)
-    {
-        return false;
-    }
-    session.arrangement_timeline = Some(arrangement);
-    if mode.enabled() {
-        client.arrangement_timeline = Some(mode.stamp(map_arrangement_to_client(
-            arrangement,
-            session,
-            &client.timeline,
-        )));
-    }
-    true
-}
-
-fn update_arrangement_timing(
-    session: &mut SessionState,
-    client: &mut ClientState,
-    timeline: Timeline,
-    x_form: GhostXForm,
-    clock: Clock,
-    start_stop_sync: bool,
-    arrangement_sync: ArrangementSync,
-    previous_client_timeline: Timeline,
-    session_id: SessionId,
-) -> Result<Option<tempo::Tempo>, super::error::CommitError> {
-    let transport_sync = start_stop_sync
-        && (!arrangement_sync.enabled()
-            || carries_arrangement(session.arrangement_timeline, session.start_stop_state));
-    let before = (
-        session.timeline,
-        session.ghost_x_form,
-        previous_client_timeline,
-    );
-    let changed = update_timing_guarded(
-        session,
-        client,
-        timeline,
-        x_form,
-        clock,
-        transport_sync,
-        session_id,
-    )?;
-    if let (Some(local), Some(arrangement)) =
-        (client.arrangement_timeline, session.arrangement_timeline)
-    {
-        if before != (session.timeline, session.ghost_x_form, client.timeline) {
-            let mut mapped = map_arrangement_to_client(arrangement, session, &client.timeline);
-            mapped.timestamp = local.timeline.timestamp;
-            client.arrangement_timeline = Some(arrangement_sync.stamp(mapped));
-        }
-    }
-    Ok(changed)
-}
-
-fn map_arrangement_to_session(
-    local: ClientArrangementTimeline,
-    session: &SessionState,
-    timeline: &Timeline,
-) -> ArrangementTimeline {
-    let transform = session.ghost_x_form;
-    let timestamp = transform.host_to_ghost_nanos(local.timestamp);
-    let beat_delta =
-        session.timeline.microbeats_at(timestamp) - timeline.microbeats_at(local.timestamp);
-    ArrangementTimeline {
-        beat_origin: super::phase::narrow(i128::from(local.beat_origin.value) + beat_delta),
-        launch_beats: session
-            .timeline
-            .to_beats(transform.host_to_ghost_nanos(local.launch_time)),
-        timestamp,
-    }
-}
-
-fn map_arrangement_to_client(
-    arrangement: ArrangementTimeline,
-    session: &SessionState,
-    timeline: &Timeline,
-) -> ClientArrangementTimeline {
-    let transform = session.ghost_x_form;
-    let timestamp = transform.ghost_to_host_nanos(arrangement.timestamp);
-    let beat_delta =
-        timeline.microbeats_at(timestamp) - session.timeline.microbeats_at(arrangement.timestamp);
-    ClientArrangementTimeline {
-        beat_origin: super::phase::narrow(i128::from(arrangement.beat_origin.value) + beat_delta),
-        launch_time: transform.ghost_nanos_to_host(
-            session
-                .timeline
-                .nanos_at_microbeats(arrangement.launch_beats.value.into()),
-        ),
-        timestamp,
-    }
-}
-
 fn dispatch_current_tempo(
     session_state: &Arc<Mutex<SessionState>>,
     tempo_callback: &Arc<Mutex<Option<TempoCallback>>>,
@@ -2206,7 +1930,6 @@ fn init_session_state(tempo: tempo::Tempo, clock: Clock) -> SessionState {
             beats: Beats::new(0.0),
             timestamp: Duration::microseconds(0),
         },
-        arrangement_timeline: None,
         ghost_x_form: init_x_form(clock),
     }
 }
@@ -2228,7 +1951,6 @@ fn init_client_state(session_state: SessionState, session_id: SessionId) -> Clie
             time: host_time,
             timestamp: host_time,
         },
-        arrangement_timeline: None,
     }
 }
 
@@ -2457,66 +2179,9 @@ mod dispatch_gate_tests {
             client: &mut client,
             counter: &mut counter,
             sync_enabled: true,
-            arrangement_sync: ArrangementSync::default(),
             responder_id: &mut responder_id,
             responder_form: &mut responder_form,
             gateway_peer: None,
-        });
-    }
-
-    #[test]
-    fn arrangement_join_reoffers_current_peer_state_and_reset_clears_it() {
-        ordering_fixture(|state| {
-            let clock = Clock::new();
-            state.arrangement_sync = state.arrangement_sync.with_enabled(true);
-            let old = ArrangementTimeline {
-                beat_origin: Beats::new(8.0),
-                launch_beats: Beats::new(4.0),
-                timestamp: chrono::Duration::seconds(10),
-            };
-            apply_peer_arrangement(state.session, state.client, old, state.arrangement_sync);
-            let remote = NodeId([91; 8]);
-            let joined = Session::new(
-                SessionId(remote),
-                state.current.timeline,
-                state.current.measurement,
-            );
-            let transport = StartStopState {
-                is_playing: true,
-                beats: Beats::new(2.0),
-                timestamp: chrono::Duration::seconds(1),
-            };
-            let launch = ArrangementTimeline {
-                beat_origin: Beats::new(4.0),
-                launch_beats: Beats::new(6.0),
-                timestamp: transport.timestamp,
-            };
-            state.peers.push(ControllerPeer {
-                peer_state: PeerState {
-                    node_state: NodeState {
-                        node_id: remote,
-                        session_id: joined.session_id,
-                        timeline: joined.timeline,
-                        start_stop_state: transport,
-                        arrangement_timeline: Some(launch),
-                    },
-                    ..PeerState::default()
-                },
-            });
-            *state.current = joined.clone();
-            state.join(&joined, clock).unwrap();
-            assert_eq!(state.peer.arrangement_timeline(), Some(launch));
-            assert!(state.client.start_stop_state.is_playing);
-            let mapped = state.client.arrangement_timeline.unwrap().timeline;
-            assert_eq!(
-                map_arrangement_to_session(mapped, state.session, &state.client.timeline),
-                launch
-            );
-
-            state.reset(clock).unwrap();
-            assert!(state.client.arrangement_timeline.is_none());
-            assert!(state.peer.arrangement_timeline().is_none());
-            assert!(state.session.arrangement_timeline.is_none());
         });
     }
 
@@ -2863,7 +2528,6 @@ mod dispatch_gate_tests {
                     beats: Beats::new(4.0),
                     timestamp: chrono::Duration::seconds(1),
                 },
-                arrangement_timeline: None,
             },
             measurement_endpoint: Some("127.0.0.1:12345".parse().unwrap()),
             audio_endpoint: Some("127.0.0.1:12346".parse().unwrap()),
@@ -2988,7 +2652,6 @@ mod dispatch_gate_tests {
                             state.current.session_id,
                             incompatible,
                             incoming,
-                            None,
                             Clock::new()
                         ),
                         ClientCommit::Complete(None)
@@ -3003,7 +2666,6 @@ mod dispatch_gate_tests {
                         state.current.session_id,
                         advertised,
                         incoming,
-                        None,
                         Clock::new()
                     ),
                     ClientCommit::Complete(_)
@@ -3030,7 +2692,6 @@ mod dispatch_gate_tests {
                             timestamp: chrono::Duration::microseconds(timestamp),
                             ..Default::default()
                         },
-                        None,
                         Clock::new()
                     ),
                     ClientCommit::Complete(_)
@@ -3047,7 +2708,7 @@ mod dispatch_gate_tests {
                 }),
             };
             assert!(matches!(
-                state.client_edit_from_origin(incoming.into(), Clock::new(), Some(&origin)),
+                state.client_edit_from_origin(&incoming, Clock::new(), Some(&origin)),
                 ClientCommit::Rejected(super::super::CommitError::StaleClientState)
             ));
             assert_eq!(*state.client, before);
@@ -3085,7 +2746,7 @@ mod dispatch_gate_tests {
                 start_stop_state: None,
             };
             assert!(matches!(
-                state.client_edit_from_origin(incoming.into(), Clock::new(), Some(&origin)),
+                state.client_edit_from_origin(&incoming, Clock::new(), Some(&origin)),
                 ClientCommit::Rejected(super::super::CommitError::StaleClientState)
             ));
             assert_eq!(*state.client, before);
@@ -3116,7 +2777,7 @@ mod dispatch_gate_tests {
                 timeline_timestamp: chrono::Duration::nanoseconds(1),
             };
             assert!(matches!(
-                state.client_edit_from_origin(incoming.into(), Clock::new(), Some(&origin)),
+                state.client_edit_from_origin(&incoming, Clock::new(), Some(&origin)),
                 ClientCommit::Rejected(super::super::error::CommitError::StaleClientState)
             ));
             assert_eq!(
@@ -3239,7 +2900,6 @@ mod dispatch_gate_tests {
                         state.current.session_id,
                         state.current.timeline,
                         remote,
-                        None,
                         clock
                     ),
                     ClientCommit::Complete(_)
@@ -3355,126 +3015,6 @@ mod dispatch_gate_tests {
     }
 
     #[tokio::test]
-    async fn arrangement_peer_observation_keeps_transport_and_origin_paired() {
-        for arrangement_enabled in [true, false] {
-            let mut controller = Controller::new(tempo::Tempo::new(120.0), Clock::new())
-                .await
-                .unwrap();
-            controller.enable_start_stop_sync(true);
-            controller.enable_arrangement_sync(arrangement_enabled);
-            let (ack, mut received) = tokio::sync::mpsc::channel(1);
-            *controller.audio_endpoint_callback.lock().unwrap() =
-                Some(Arc::new(Mutex::new(Box::new(move |_, _| {
-                    ack.try_send(()).unwrap();
-                }))));
-            controller.enable().await;
-            let local = controller
-                .discovery
-                .socket_probes()
-                .into_iter()
-                .filter_map(|socket| socket.upgrade())
-                .find_map(|socket| match socket.local_addr().unwrap() {
-                    std::net::SocketAddr::V4(addr) if !addr.ip().is_unspecified() => {
-                        Some(*addr.ip())
-                    }
-                    _ => None,
-                })
-                .unwrap();
-            let current = controller.sessions.current.lock().unwrap().clone();
-            let node = NodeId([97; 8]);
-            let start = StartStopState {
-                is_playing: true,
-                beats: Beats::new(2.0),
-                timestamp: chrono::Duration::seconds(1),
-            };
-            let stop = StartStopState {
-                is_playing: false,
-                timestamp: chrono::Duration::seconds(2),
-                ..start
-            };
-            let launch = ArrangementTimeline {
-                beat_origin: Beats::new(23.25),
-                launch_beats: Beats::new(4.0),
-                timestamp: start.timestamp,
-            };
-            let jump = ArrangementTimeline {
-                beat_origin: Beats::new(-8.0),
-                timestamp: chrono::Duration::seconds(3),
-                ..launch
-            };
-            for (step, transport, arrangement, expected_playing) in [
-                (0, start, None, !arrangement_enabled),
-                (1, start, Some(launch), true), // The matching artl arrives after a legacy relay.
-                (2, stop, Some(launch), arrangement_enabled), // artl is older than the stop.
-                (3, start, Some(jump), arrangement_enabled), // Jump must not restore stale transport.
-                (
-                    4,
-                    stop,
-                    Some(ArrangementTimeline {
-                        timestamp: stop.timestamp,
-                        ..jump
-                    }),
-                    false,
-                ),
-            ] {
-                let state = PeerState {
-                    node_state: NodeState {
-                        node_id: node,
-                        session_id: current.session_id,
-                        timeline: current.timeline,
-                        start_stop_state: transport,
-                        arrangement_timeline: arrangement,
-                    },
-                    audio_endpoint: Some(SocketAddrV4::new(
-                        std::net::Ipv4Addr::LOCALHOST,
-                        5000 + step,
-                    )),
-                    ..PeerState::default()
-                };
-                let packet = crate::discovery::messages::encode_message(
-                    node,
-                    30,
-                    crate::discovery::messages::RESPONSE,
-                    &crate::link::payload::Payload::from(state),
-                    0,
-                )
-                .unwrap();
-                controller
-                    .discovery
-                    .receive_peer_state_fixture(local, &packet)
-                    .await;
-                tokio::time::timeout(TEST_TIMEOUT, received.recv())
-                    .await
-                    .unwrap()
-                    .unwrap();
-                let client = *controller.client_state.lock().unwrap();
-                assert_eq!(
-                    client.start_stop_state.is_playing, expected_playing,
-                    "step {step}"
-                );
-                let newest = match step {
-                    0 => None,
-                    1 | 2 => Some(launch),
-                    _ => Some(jump),
-                };
-                let peer = controller.peer_state.lock().unwrap();
-                assert_eq!(peer.arrangement_timeline(), newest, "step {step}");
-                assert_eq!(peer.start_stop_state(), if step < 2 { start } else { stop });
-                assert_eq!(
-                    client.arrangement_timeline.is_some(),
-                    arrangement_enabled && step > 0
-                );
-                if let Some(local) = client.arrangement_timeline {
-                    let session = controller.session_state.lock().unwrap();
-                    let round_trip =
-                        map_arrangement_to_session(local.timeline, &session, &client.timeline);
-                    assert_eq!(round_trip, newest.unwrap());
-                }
-            }
-        }
-    }
-
-    #[tokio::test]
     async fn admission_received_start_stop_waits_coherently_and_cancels_without_parking_io() {
         for hold_form in [false, true] {
             for cancel in [false, true] {
@@ -3518,7 +3058,6 @@ mod dispatch_gate_tests {
                             } else {
                                 StartStopState::default()
                             },
-                            arrangement_timeline: None,
                         },
                         audio_endpoint: second.then(|| "127.0.0.1:12347".parse().unwrap()),
                         ..Default::default()
@@ -4468,7 +4007,6 @@ mod dispatch_gate_tests {
                             timestamp: chrono::Duration::seconds(if second { 2 } else { 1 }),
                             ..Default::default()
                         },
-                        arrangement_timeline: None,
                     },
                     measurement_endpoint: Some("127.0.0.1:12345".parse().unwrap()),
                     audio_endpoint: second.then(|| "127.0.0.1:12346".parse().unwrap()),
@@ -4656,7 +4194,6 @@ mod dispatch_gate_tests {
                         ..Default::default()
                     },
                     start_stop_state: Default::default(),
-                    arrangement_timeline: None,
                 },
                 measurement_endpoint: Some(SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, 9)),
                 audio_endpoint: None,
@@ -6284,7 +5821,6 @@ mod dispatch_gate_tests {
                     session_id: peer_session,
                     timeline,
                     start_stop_state: StartStopState::default(),
-                    arrangement_timeline: None,
                 },
                 measurement_endpoint: Some(endpoint),
                 audio_endpoint: None,
@@ -6326,7 +5862,6 @@ mod dispatch_gate_tests {
                             session_id: SessionId(NodeId::from_array([99; 8])),
                             timeline: Timeline::default(),
                             start_stop_state: StartStopState::default(),
-                            arrangement_timeline: None,
                         },
                         ttl: 3,
                         measurement_endpoint: Some(endpoint),

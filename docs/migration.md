@@ -10,7 +10,7 @@ Repository paths and shell commands below are relative to the repository root.
 `BasicLink` methods remain available through `Deref`, but a helper taking
 `&mut BasicLink` cannot accept a mutable `LinkAudio` through deref coercion.
 Change that helper to accept `&mut LinkAudio`, or call its explicitly forwarded
-methods for enable/disable, callback registration, start/stop and arrangement sync, and app
+methods for enable/disable, callback registration, start/stop sync and app
 session-state commits. Do not bypass these methods to mutate the wrapped link.
 
 `enable_link_audio(true)` records a sharing request, not permission to share while
@@ -31,16 +31,6 @@ argument as well as returning `Result<(), CommitError>`. Supply the session
 that belongs to the provided timeline and clock mapping, and handle rejection.
 `PeerStateChange` also adds `AudioEndpoint(peer_id, endpoint)`; update exhaustive
 matches to handle the notification or explicitly ignore it when unused.
-
-Arrangement sync adds `arrangement_timeline` to `NodeState`, controller
-`SessionState`, `ClientState`, and `RtClientState`. For classic-only struct
-literals, set it to `None`. When forwarding accepted client snapshots, keep
-the arrangement stamp paired with its timeline; app/audio capture resolves
-stale origins without reintroducing a local-modification grace period.
-`PeerStateChange::SessionArrangement` carries the arrangement and transport
-from one advertisement; the existing `SessionStartStopState` variant still
-carries classic-only updates. Code matching on `PayloadEntry`, `PeerStateChange`,
-or `CommitError` exhaustively must account for the new variants.
 
 ## Managed discovery overview
 

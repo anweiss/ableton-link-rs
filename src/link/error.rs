@@ -10,8 +10,6 @@ pub enum CommitError {
     TimelineOriginExhausted,
     #[cfg_attr(feature = "std", error("start/stop wire timestamp exhausted"))]
     StartStopTimestampExhausted,
-    #[cfg_attr(feature = "std", error("arrangement wire timestamp exhausted"))]
-    ArrangementTimestampExhausted,
     #[cfg_attr(
         feature = "std",
         error("client edit is stale or its captured session was replaced")
@@ -25,7 +23,6 @@ impl core::fmt::Display for CommitError {
         f.write_str(match self {
             Self::TimelineOriginExhausted => "session timeline origin exhausted",
             Self::StartStopTimestampExhausted => "start/stop wire timestamp exhausted",
-            Self::ArrangementTimestampExhausted => "arrangement wire timestamp exhausted",
             Self::StaleClientState => "client edit is stale or its captured session was replaced",
         })
     }

@@ -15,7 +15,7 @@ ableton-link-rs = { version = "0.4.0", default-features = false }
 ```
 <!-- x-release-please-end -->
 
-This gives you access to core types like `Beats`, `Tempo`, `Timeline`, `GhostXForm`, `StartStopState`, `ArrangementTimeline`, and `NodeId` without pulling in networking dependencies, along with the wire encoding layer in `src/encoding.rs` (`Encode`/`Decode`, `encode_to_vec`, `decode_from_slice`). Requires `alloc`.
+This gives you access to core types like `Beats`, `Tempo`, `Timeline`, `GhostXForm`, `StartStopState`, and `NodeId` without pulling in networking dependencies, along with the wire encoding layer in `src/encoding.rs` (`Encode`/`Decode`, `encode_to_vec`, `decode_from_slice`). Requires `alloc`.
 
 The three private nanosecond clock adapters used only by the controller compile
 with `std` or unit tests. Public `GhostXForm` methods and the core timeline
@@ -94,40 +94,6 @@ let state_b = state_a.clone();
 assert_eq!(state_a, state_b);
 ```
 
-## Arrangement synchronization
-
-Arrangement sync is off by default. Call `enable_arrangement_sync(true)` on
-`BasicLink` or `LinkAudio` to share an absolute beat position with peers that
-also opt in. Enabling it also enables start/stop sync; disabling start/stop
-sync disables both. `is_arrangement_sync_enabled()` reports the current mode.
-Change the mode on the application thread and capture a fresh snapshot after
-changing it. Edits from the old mode are stale, including queued audio edits.
-
-```rust
-link.enable_arrangement_sync(true);
-let mut state = link.capture_app_session_state();
-state.set_is_playing_and_request_beat_at_time(true, current_time, 0.0, 4.0);
-let start_command_time = state.time_for_is_playing();
-let quantized_launch_time = state.time_for_arrangement_is_playing();
-link.commit_app_session_state(state).await?;
-```
-
-`time_for_is_playing()` is still the raw transport command time. Play at
-`time_for_arrangement_is_playing()` to use the shared quantized launch; it
-falls back to the command time if the snapshot has no arrangement. While
-playing, `set_arrangement_beat_at_time(beat, time)` performs an immediate
-shared jump without moving the launch time or the classic timeline. While
-stopped, the reported arrangement beat's magnitude stays near the shared
-position, but its phase follows the classic grid. `force_beat_at_time`
-also remaps the classic timeline; use it only if both effects are intended.
-Disabling arrangement sync folds its beat offset into the local timeline on
-capture instead of reusing the old arrangement on re-enable.
-
-Start/stop-only peers follow transport from arrangement peers. The reverse
-does not hold: an arrangement peer follows network transport only when the
-same advertisement carries an arrangement at least as recent as the
-transport event. Use a quantized launch (as above) to start peers together.
-
 ## LinkAudio (`feature = "audio"`)
 
 Audio sharing is initially paused. Requesting it with `enable_link_audio(true)`
@@ -141,7 +107,7 @@ uses best-effort withdrawal before shutting down and joining discovery, so a
 caller-held peer-state guard cannot deadlock destruction.
 
 `LinkAudio` derefs to `BasicLink`, so the read-only Link API remains available directly. The
-`&mut self` parts of `BasicLink` — `enable`, `disable`, `enable_start_stop_sync`, `enable_arrangement_sync`,
+`&mut self` parts of `BasicLink` — `enable`, `disable`, `enable_start_stop_sync`,
 `commit_app_session_state` and the callback setters — are forwarded as inherent methods on
 `LinkAudio` instead of through `DerefMut`, which `LinkAudio` deliberately does not implement: audio
 sharing only runs while Link itself is enabled, and handing out a `&mut BasicLink` would let
@@ -191,12 +157,6 @@ if let Some(mut buffer) = sink.buffer() {
 LinkAudio runs its own UDP protocol (`"chnnlsv" + 1`) on a dedicated unicast socket. Peers discover each
 other's audio endpoints through the `aep4` entry of the standard Link `PeerState` payload, so LinkAudio
 peers are found via ordinary Link discovery. The subsystem contains no `unsafe` code.
-
-With arrangement sync active, `commit_with_session_state` maps arrangement
-beats back to the classic session grid for transmission. `begin_beats` and
-`end_beats` map that wire grid into the receiver's captured arrangement; a
-buffer from another session is not mapped. The LinkAudio packet format is
-unchanged.
 
 Audio buffer messages are the one exception to the usual payload framing: their body is written directly
 into the message rather than being wrapped in the `key`/`size` entry header, saving eight bytes per packet
@@ -273,19 +233,9 @@ callback. Receive-only mode does not perform playback validation.
 | `Timeline` | Maps between beat and time coordinates |
 | `GhostXForm` | Linear transform between host and ghost time |
 | `StartStopState` | Play/stop state with beat and timestamp |
-| `ArrangementTimeline` | Shared arrangement origin, launch beat and session timestamp |
-| `ClientArrangementTimeline` | Arrangement origin, launch time and timestamp in the client domain |
-| `ApiArrangementTimeline` | Host-domain arrangement position without a wire revision |
 | `NodeId` | 8-byte peer identifier |
 
 ## Wire Encoding (available in `no_std`)
-
-`ArrangementTimeline::encode()` emits a complete `artl` entry: the four-byte
-key, a big-endian `u32` length of 24, then three signed, big-endian `i64`s
-(origin in microbeats, launch position in microbeats, and ghost timestamp in
-microseconds). Its `Encode`/`Decode` implementations operate on the body.
-The networking layer omits the entry when absent; see the
-[upstream fixture](development.md#arrangement-wire-reference).
 
 `src/encoding.rs` is a hand-rolled, big-endian fixed-int layer exposing the `Encode`/`Decode`
 traits plus `encode_to_vec` / `decode_from_slice`. Implementations are provided for `bool`,

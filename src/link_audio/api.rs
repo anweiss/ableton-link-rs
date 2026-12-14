@@ -15,11 +15,7 @@ use std::{
 
 use local_ip_address::list_afinet_netifas;
 
-use crate::link::{
-    beats::Beats,
-    phase::{from_phase_encoded_beats, to_phase_encoded_beats},
-    BasicLink, SessionState,
-};
+use crate::link::{beats::Beats, BasicLink, SessionState};
 
 use super::{
     beat_time_mapping::beat_at_global_beat,
@@ -40,7 +36,7 @@ const PEER_SYNC_PERIOD: StdDuration = StdDuration::from_millis(250);
 /// `LinkAudio` derefs to [`BasicLink`], so the read-only parts of the Link API
 /// are available on it directly. The parts of `BasicLink` that take `&mut self`
 /// — [`LinkAudio::enable`], [`LinkAudio::disable`], the callback setters,
-/// [`LinkAudio::enable_start_stop_sync`], [`LinkAudio::enable_arrangement_sync`] and
+/// [`LinkAudio::enable_start_stop_sync`] and
 /// [`LinkAudio::commit_app_session_state`] — are forwarded explicitly rather
 /// than through `DerefMut`. That is deliberate: audio sharing may only run
 /// while Link itself is enabled, and a public `DerefMut` would hand out a
@@ -183,11 +179,6 @@ impl LinkAudio {
     /// Forwards to [`BasicLink::enable_start_stop_sync`].
     pub fn enable_start_stop_sync(&mut self, enable: bool) {
         self.link.enable_start_stop_sync(enable);
-    }
-
-    /// Forwards to [`BasicLink::enable_arrangement_sync`].
-    pub fn enable_arrangement_sync(&mut self, enable: bool) {
-        self.link.enable_arrangement_sync(enable);
     }
 
     /// Forwards to [`BasicLink::set_num_peers_callback`].
@@ -500,44 +491,19 @@ impl BufferInfo {
 }
 
 fn begin_beats(info: &BufferInfo, session_state: &SessionState, quantum: f64) -> Option<f64> {
-    (info.session_id == session_state.timeline_session_id().0)
-        .then(|| local_beat_at_global_beat(session_state, info.session_beat_time, quantum))
+    let timeline = session_state.timeline();
+    Some(
+        beat_at_global_beat(
+            &timeline,
+            Beats::new(info.session_beat_time),
+            Beats::new(quantum),
+        )
+        .floating(),
+    )
 }
 
 fn end_beats(info: &BufferInfo, session_state: &SessionState, quantum: f64) -> Option<f64> {
-    if info.session_id != session_state.timeline_session_id().0 {
-        return None;
-    }
-    let duration = info.duration_in_beats();
-    if session_state.has_arrangement() {
-        Some(local_beat_at_global_beat(
-            session_state,
-            info.session_beat_time + duration,
-            quantum,
-        ))
-    } else {
-        Some(local_beat_at_global_beat(session_state, info.session_beat_time, quantum) + duration)
-    }
-}
-
-fn local_beat_at_global_beat(state: &SessionState, global: f64, quantum: f64) -> f64 {
-    let timeline = state.timeline();
-    let q = Beats::new(quantum);
-    let phase_beat = beat_at_global_beat(&timeline, Beats::new(global), q);
-    if state.has_arrangement() {
-        state.beat_at_time(from_phase_encoded_beats(&timeline, phase_beat, q), quantum)
-    } else {
-        phase_beat.floating()
-    }
-}
-
-fn session_timeline_beat_at_local_beat(state: &SessionState, local: f64, quantum: f64) -> f64 {
-    if state.has_arrangement() {
-        let time = state.time_at_beat(local, quantum);
-        to_phase_encoded_beats(&state.timeline(), time, Beats::new(quantum)).floating()
-    } else {
-        local
-    }
+    Some(begin_beats(info, session_state, quantum)? + info.duration_in_beats())
 }
 
 /// Commits a sink buffer using a captured Link session state.
@@ -561,7 +527,7 @@ impl SinkBufferHandle<'_> {
         self.commit(
             &timeline,
             session_id,
-            session_timeline_beat_at_local_beat(session_state, beats_at_buffer_begin, quantum),
+            beats_at_buffer_begin,
             quantum,
             num_frames,
             num_channels,
@@ -962,7 +928,6 @@ mod tests {
                     time: Duration::zero(),
                     timestamp: Duration::zero(),
                 },
-                arrangement_timeline: None,
             },
             false,
         )
@@ -1018,38 +983,5 @@ mod tests {
             ..info()
         };
         assert!((info.begin_beats(&state, 4.0).unwrap() - 4.0).abs() < 1e-9);
-    }
-
-    #[tokio::test]
-    async fn arrangement_audio_sink_and_source_use_the_shared_wire_grid() {
-        let mut link = LinkAudio::new(120.0, "test").await.unwrap();
-        link.enable_arrangement_sync(true);
-        assert!(link.is_arrangement_sync_enabled());
-        let mut state = link.capture_app_session_state();
-        let quantum = 4.0;
-        let time = state.time_at_beat(4.0, quantum);
-        let session = state.timeline_session_id().0;
-        state.set_is_playing(true, time);
-        state.set_arrangement_beat_at_time(-11.25, time);
-
-        let (sink, mut reader) = Sink::new("sink", 2, Id::default());
-        sink.set_is_connected(true);
-        assert!(sink
-            .retain_buffer()
-            .unwrap()
-            .commit_with_session_state(&state, session, -11.25, quantum, 1, 2, 2,));
-        assert!(reader.retain_slot());
-        let buffer = reader.slot_mut().unwrap();
-        assert_eq!(buffer.begin_beats, Beats::new(4.0));
-        let mut received = BufferInfo {
-            session_beat_time: buffer.begin_beats.floating(),
-            session_id: buffer.session_id,
-            ..info()
-        };
-        assert_eq!(received.begin_beats(&state, quantum), Some(-11.25));
-        assert_eq!(received.end_beats(&state, quantum), Some(-10.25));
-        received.session_id = NodeId([0; 8]);
-        assert_eq!(received.begin_beats(&state, quantum), None);
-        assert_eq!(received.end_beats(&state, quantum), None);
     }
 }

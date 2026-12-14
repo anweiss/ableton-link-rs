@@ -51,10 +51,7 @@ use self::{
     controller::Controller,
     phase::{force_beat_at_time_impl, from_phase_encoded_beats, phase, to_phase_encoded_beats},
     sessions::SessionId,
-    state::{
-        ApiArrangementTimeline, ArrangementSync, ClientArrangementTimeline, ClientStartStopState,
-        ClientState,
-    },
+    state::{ClientStartStopState, ClientState},
     tempo::Tempo,
     timeline::{clamp_tempo, Timeline},
 };
@@ -231,18 +228,6 @@ impl BasicLink {
         self.controller.enable_start_stop_sync(enable);
     }
 
-    /// Whether this peer follows the shared arrangement timeline.
-    pub fn is_arrangement_sync_enabled(&self) -> bool {
-        self.controller.is_arrangement_sync_enabled()
-    }
-
-    /// Opt in to shared arrangement beats. Enabling also enables start/stop
-    /// sync; disabling leaves start/stop sync on and folds the old beat origin
-    /// into subsequent captures.
-    pub fn enable_arrangement_sync(&mut self, enable: bool) {
-        self.controller.enable_arrangement_sync(enable);
-    }
-
     pub fn num_peers(&self) -> usize {
         self.controller.num_peers()
     }
@@ -331,14 +316,12 @@ impl BasicLink {
     /// that the accepted cache stayed unchanged.
     pub fn capture_audio_session_state(&self) -> result::Result<SessionState, AudioCaptureError> {
         let client_state = self.atomic_session_state.capture_audio_session_state()?;
-        let current = self.controller.capture_raw_client_state();
-        let mode = current
-            .as_ref()
-            .map_or_else(|| self.controller.arrangement_sync(), |(_, _, mode)| *mode);
-        let mut captured = SessionState::capture(client_state, mode);
-        captured.origin = current
-            .filter(|(accepted, _, _)| *accepted == client_state)
-            .map(|(_, origin, _)| origin);
+        let mut captured = to_session_state(&client_state, self.num_peers() > 0);
+        if let Some((accepted, origin)) = self.controller.capture_client_state() {
+            if accepted == client_state {
+                captured.origin = Some(origin);
+            }
+        }
         Ok(captured)
     }
 
@@ -353,7 +336,8 @@ impl BasicLink {
     ) -> result::Result<AudioCommitTicket, AudioQueueError> {
         // Real-time safe commit using atomic session state
         let current_time = self.clock.micros();
-        let incoming_state = state.proposal(current_time);
+        let incoming_state =
+            to_incoming_client_state(&state.state, &state.original_state, current_time);
         self.atomic_session_state
             .commit_audio_session_state_from_origin(incoming_state, state.origin)
     }
@@ -413,8 +397,8 @@ impl BasicLink {
     /// Capture accepted state, possibly blocking on its publication cache.
     /// Use the fallible audio capture method in callbacks.
     pub fn capture_app_session_state(&self) -> SessionState {
-        if let Some((accepted, origin, mode)) = self.controller.capture_raw_client_state() {
-            let mut captured = SessionState::capture(accepted, mode);
+        if let Some((accepted, origin)) = self.controller.capture_client_state() {
+            let mut captured = to_session_state(&accepted, self.num_peers() > 0);
             captured.origin = Some(origin);
             captured
         } else {
@@ -422,7 +406,7 @@ impl BasicLink {
             let accepted = try_state(&self.controller.client_state)
                 .map(|state| *state)
                 .unwrap_or_else(|| self.atomic_session_state.capture_app_session_state());
-            SessionState::capture(accepted, self.controller.arrangement_sync())
+            to_session_state(&accepted, self.num_peers() > 0)
         }
     }
 
@@ -433,7 +417,8 @@ impl BasicLink {
         &mut self,
         state: SessionState,
     ) -> result::Result<(), CommitError> {
-        let incoming_state = state.proposal(self.clock.micros());
+        let incoming_state =
+            to_incoming_client_state(&state.state, &state.original_state, self.clock.micros());
         let consumer = self.non_rt_commit.lock().await;
         self.commit_incoming_client_state(incoming_state, state.origin.as_ref())
             .await?;
@@ -446,12 +431,12 @@ impl BasicLink {
 
     async fn commit_incoming_client_state(
         &self,
-        incoming_state: ClientProposal,
+        incoming_state: IncomingClientState,
         origin: Option<&sessions::SessionEditOrigin>,
     ) -> result::Result<(), CommitError> {
         if let Some(origin) = origin {
             self.controller
-                .set_proposal_checked(incoming_state, origin)
+                .set_state_checked(incoming_state, origin)
                 .await?;
         } else {
             return Err(CommitError::StaleClientState);
@@ -526,23 +511,6 @@ pub struct IncomingClientState {
 }
 
 #[cfg(feature = "std")]
-#[derive(Clone, Copy)]
-pub(crate) struct ClientProposal {
-    pub(crate) state: IncomingClientState,
-    pub(crate) arrangement: Option<ClientArrangementTimeline>,
-}
-
-#[cfg(feature = "std")]
-impl From<IncomingClientState> for ClientProposal {
-    fn from(state: IncomingClientState) -> Self {
-        Self {
-            state,
-            arrangement: None,
-        }
-    }
-}
-
-#[cfg(feature = "std")]
 pub fn to_incoming_client_state(
     state: &ApiState,
     original_state: &ApiState,
@@ -575,6 +543,10 @@ pub fn to_incoming_client_state(
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ApiState {
     timeline: Timeline,
+    // Mirrors upstream's `ApiState::timelineSessionId` (SessionState.hpp). Not yet
+    // consumed by a public getter in this port; kept for parity with upstream's
+    // struct layout and to preserve provenance of the pinned session/timeline.
+    #[allow(dead_code)]
     timeline_session_id: SessionId,
     start_stop_state: ApiStartStopState,
 }
@@ -610,9 +582,6 @@ pub struct SessionState {
     state: ApiState,
     respect_quantum: bool,
     origin: Option<sessions::SessionEditOrigin>,
-    arrangement_sync: ArrangementSync,
-    original_arrangement: Option<ApiArrangementTimeline>,
-    arrangement: Option<ApiArrangementTimeline>,
 }
 
 #[cfg(feature = "std")]
@@ -621,9 +590,6 @@ impl PartialEq for SessionState {
         self.original_state == other.original_state
             && self.state == other.state
             && self.respect_quantum == other.respect_quantum
-            && self.arrangement_sync.enabled() == other.arrangement_sync.enabled()
-            && self.original_arrangement == other.original_arrangement
-            && self.arrangement == other.arrangement
     }
 }
 
@@ -634,48 +600,7 @@ impl SessionState {
             original_state: state,
             state,
             respect_quantum,
-            ..Self::default()
-        }
-    }
-
-    fn capture(state: ClientState, mode: ArrangementSync) -> Self {
-        let state = mode.resolve(state);
-        let arrangement = state
-            .arrangement_timeline
-            .map(|stamped| ApiArrangementTimeline {
-                beat_origin: stamped.timeline.beat_origin,
-                launch_time: stamped.timeline.launch_time,
-            });
-        Self {
-            arrangement_sync: mode,
-            original_arrangement: arrangement,
-            arrangement,
-            ..to_session_state(&state, false)
-        }
-    }
-
-    fn proposal(&self, timestamp: Duration) -> ClientProposal {
-        let state = to_incoming_client_state(&self.state, &self.original_state, timestamp);
-        let arrangement = if self.arrangement_sync.enabled()
-            && (self.arrangement != self.original_arrangement || state.start_stop_state.is_some())
-        {
-            self.arrangement.or_else(|| {
-                let stop = state.start_stop_state.filter(|state| !state.is_playing)?;
-                Some(ApiArrangementTimeline {
-                    beat_origin: Beats::default(),
-                    launch_time: stop.time,
-                })
-            })
-        } else {
-            None
-        };
-        ClientProposal {
-            state,
-            arrangement: arrangement.map(|arrangement| ClientArrangementTimeline {
-                beat_origin: arrangement.beat_origin,
-                launch_time: arrangement.launch_time,
-                timestamp,
-            }),
+            origin: None,
         }
     }
 
@@ -707,21 +632,7 @@ impl SessionState {
     }
 
     pub fn beat_at_time(&self, time: Duration, quantum: f64) -> f64 {
-        let q = Beats::new(quantum);
-        let timeline = &self.state.timeline;
-        if let Some(arrangement) = self.arrangement {
-            let beat = timeline.microbeats_at(time) - i128::from(arrangement.beat_origin.value);
-            if self.is_playing() {
-                return phase::narrow(beat).floating();
-            }
-            return phase::narrow(phase::closest_phase_match_wide(
-                beat,
-                phase::to_phase_encoded_microbeats(timeline, time, q),
-                q.value.into(),
-            ))
-            .floating();
-        }
-        to_phase_encoded_beats(timeline, time, q).floating()
+        to_phase_encoded_beats(&self.state.timeline, time, Beats::new(quantum)).floating()
     }
 
     pub fn phase_at_time(&self, time: Duration, quantum: f64) -> f64 {
@@ -733,45 +644,10 @@ impl SessionState {
     }
 
     pub fn time_at_beat(&self, beat: f64, quantum: f64) -> Duration {
-        let beat = Beats::new(beat);
-        let timeline = &self.state.timeline;
-        if let Some(arrangement) = self.arrangement {
-            let beat_sum = |origin: Beats| i128::from(beat.value) + i128::from(origin.value);
-            let base = beat_sum(arrangement.beat_origin);
-            let target = if self.is_playing() {
-                base
-            } else {
-                // Invert the forward conversion's lower-beat midpoint tie.
-                -phase::closest_phase_match_wide(
-                    -base,
-                    -beat_sum(timeline.beat_origin),
-                    Beats::new(quantum).value.into(),
-                )
-            };
-            return timeline.time_at_microbeats(target);
-        }
-        from_phase_encoded_beats(timeline, beat, Beats::new(quantum))
+        from_phase_encoded_beats(&self.state.timeline, Beats::new(beat), Beats::new(quantum))
     }
 
     pub fn request_beat_at_time(&mut self, beat: f64, time: Duration, quantum: f64) {
-        if self.respect_quantum && self.arrangement_sync.enabled() {
-            if self.original_state.start_stop_state.is_playing {
-                return;
-            }
-            let q = Beats::new(quantum);
-            let timeline = &self.state.timeline;
-            let target = phase::next_phase_match(
-                to_phase_encoded_beats(timeline, time, q),
-                Beats::new(beat),
-                q,
-            );
-            let launch = from_phase_encoded_beats(timeline, target, q);
-            self.set_arrangement_beat_at_time(beat, launch);
-            if let Some(arrangement) = &mut self.arrangement {
-                arrangement.launch_time = launch;
-            }
-            return;
-        }
         let time = if self.respect_quantum {
             self.time_at_beat(
                 phase::next_phase_match(
@@ -788,18 +664,25 @@ impl SessionState {
         self.force_beat_at_time(beat, time, quantum);
     }
 
-    pub fn force_beat_at_time(&mut self, beat: f64, mut time: Duration, quantum: f64) {
-        let q = Beats::new(quantum);
-        force_beat_at_time_impl(&mut self.state.timeline, Beats::new(beat), time, q);
+    pub fn force_beat_at_time(&mut self, beat: f64, time: Duration, quantum: f64) {
+        force_beat_at_time_impl(
+            &mut self.state.timeline,
+            Beats::new(beat),
+            time,
+            Beats::new(quantum),
+        );
 
         // Due to quantization errors the resulting BeatTime at 'time' after forcing can be
         // bigger than 'beat' which then violates intended behavior of the API and can lead
         // i.e. to missing a downbeat. Thus we have to shift the timeline forwards.
-        if to_phase_encoded_beats(&self.state.timeline, time, q).floating() > beat {
-            time = duration_from_nanos(duration_nanos(time) + 1_000);
-            force_beat_at_time_impl(&mut self.state.timeline, Beats::new(beat), time, q);
+        if self.beat_at_time(time, quantum) > beat {
+            force_beat_at_time_impl(
+                &mut self.state.timeline,
+                Beats::new(beat),
+                duration_from_nanos(duration_nanos(time) + 1_000),
+                Beats::new(quantum),
+            );
         }
-        self.set_arrangement_beat_at_time(beat, time);
     }
 
     pub fn set_is_playing(&mut self, is_playing: bool, time: Duration) {
@@ -812,41 +695,6 @@ impl SessionState {
 
     pub fn time_for_is_playing(&self) -> Duration {
         self.state.start_stop_state.time
-    }
-
-    /// The shared launch time. Falls back to the raw transport command time
-    /// when the capture has no arrangement.
-    pub fn time_for_arrangement_is_playing(&self) -> Duration {
-        self.arrangement.map_or_else(
-            || self.time_for_is_playing(),
-            |arrangement| arrangement.launch_time,
-        )
-    }
-
-    /// Immediately align an absolute arrangement beat without quantization or
-    /// changing the current launch time. No-op in captures with sync disabled.
-    /// Use [`Self::set_is_playing_and_request_beat_at_time`] for quantized starts.
-    pub fn set_arrangement_beat_at_time(&mut self, beat: f64, time: Duration) {
-        if self.arrangement_sync.enabled() {
-            self.arrangement = Some(ApiArrangementTimeline {
-                beat_origin: phase::narrow(
-                    self.state.timeline.microbeats_at(time) - i128::from(Beats::new(beat).value),
-                ),
-                launch_time: self
-                    .arrangement
-                    .map_or(time, |arrangement| arrangement.launch_time),
-            });
-        }
-    }
-
-    #[cfg(feature = "audio")]
-    pub(crate) fn has_arrangement(&self) -> bool {
-        self.arrangement.is_some()
-    }
-
-    #[cfg(feature = "audio")]
-    pub(crate) fn timeline_session_id(&self) -> SessionId {
-        self.state.timeline_session_id
     }
 
     pub fn request_beat_at_start_playing_time(&mut self, beat: f64, quantum: f64) {
@@ -872,99 +720,6 @@ mod tests {
     use tracing::info;
 
     use super::*;
-
-    #[test]
-    fn arrangement_launch_and_jump_use_distinct_transport_times() {
-        let client = ClientState {
-            timeline: Timeline {
-                tempo: Tempo::new(120.0),
-                ..Timeline::default()
-            },
-            ..ClientState::default()
-        };
-        let mut state =
-            SessionState::capture(client, ArrangementSync::default().with_enabled(true));
-        let raw_start = Duration::milliseconds(250);
-        state.set_is_playing_and_request_beat_at_time(true, raw_start, 0.0, 4.0);
-        let launch = Duration::seconds(2);
-        assert_eq!(state.time_for_is_playing(), raw_start);
-        assert_eq!(state.time_for_arrangement_is_playing(), launch);
-        assert_eq!(state.time_at_beat(0.0, 4.0), launch);
-        assert_eq!(state.timeline(), client.timeline);
-
-        let at = Duration::seconds(3);
-        state.set_arrangement_beat_at_time(-2.0, at);
-        assert_eq!(state.beat_at_time(at, 4.0), -2.0);
-        assert_eq!(state.time_for_arrangement_is_playing(), launch);
-        state.set_is_playing(false, at);
-        // The stopped arrangement is back on the classic phase grid, including
-        // a midpoint tie with the shifted arrangement origin.
-        state.set_arrangement_beat_at_time(0.0, at);
-        assert_eq!(state.phase_at_time(at, 4.0), 2.0);
-        assert_eq!(state.beat_at_time(state.time_at_beat(-2.0, 4.0), 4.0), -2.0);
-    }
-
-    #[tokio::test]
-    async fn arrangement_audio_acceptance_and_generation_invalidation() {
-        let mut link = BasicLink::new(120.0).await.unwrap();
-        link.enable_arrangement_sync(true);
-        assert!(link.is_start_stop_sync_enabled());
-        let at = link.clock().micros() + Duration::seconds(1);
-        let mut state = link.capture_app_session_state();
-        state.set_is_playing_and_request_beat_at_time(true, at, 0.0, 4.0);
-        link.commit_app_session_state(state).await.unwrap();
-
-        let accepted = link.capture_audio_session_state().unwrap();
-        let mut jump = accepted.clone();
-        jump.set_arrangement_beat_at_time(37.25, at);
-        let ticket = link.commit_audio_session_state(jump).unwrap();
-        assert_eq!(link.capture_audio_session_state().unwrap(), accepted);
-        assert_eq!(
-            link.process_audio_session_state_updates().await,
-            Some((ticket, Ok(())))
-        );
-        assert_eq!(link.take_audio_commit_result(ticket), Ok(Some(Ok(()))));
-
-        let ready = link.capture_audio_session_state().unwrap();
-        assert_eq!(ready.beat_at_time(at, 4.0), 37.25);
-        assert_eq!(
-            ready.time_for_arrangement_is_playing(),
-            accepted.time_for_arrangement_is_playing()
-        );
-        let mut pending = ready.clone();
-        pending.set_arrangement_beat_at_time(111.0, at);
-        let stale = link.commit_audio_session_state(pending).unwrap();
-        link.enable_start_stop_sync(false);
-        assert!(!link.is_arrangement_sync_enabled());
-        let folded = link.capture_app_session_state();
-        assert_eq!(folded.beat_at_time(at, 0.0), 37.25);
-        assert_eq!(link.capture_audio_session_state().unwrap(), folded);
-        link.enable_arrangement_sync(true);
-        assert_eq!(
-            link.process_audio_session_state_updates().await,
-            Some((stale, Err(CommitError::StaleClientState)))
-        );
-        assert_eq!(
-            link.capture_app_session_state().timeline(),
-            folded.timeline()
-        );
-        assert_eq!(
-            link.capture_audio_session_state()
-                .unwrap()
-                .time_for_arrangement_is_playing(),
-            at
-        );
-
-        let mut newer = link.capture_app_session_state();
-        newer.set_arrangement_beat_at_time(5.5, at);
-        link.commit_app_session_state(newer).await.unwrap();
-        assert_eq!(
-            link.capture_audio_session_state()
-                .unwrap()
-                .beat_at_time(at, 4.0),
-            5.5
-        );
-    }
 
     #[test]
     fn ordering_same_normalized_tempo_preserves_exact_timeline() {
