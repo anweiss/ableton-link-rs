@@ -155,6 +155,7 @@ impl Display for SessionKey {
 pub struct Session {
     pub(crate) incarnation: Arc<()>,
     pub(crate) edit_revision: Option<NonZeroU64>,
+    pub(crate) transport_observed_since: Option<tokio::time::Instant>,
     pub session_id: SessionId,
     pub timeline: Timeline,
     pub measurement: SessionMeasurement,
@@ -200,6 +201,7 @@ impl Session {
             measurement,
             incarnation: Arc::new(()),
             edit_revision: new_edit_revision(),
+            transport_observed_since: None,
         }
     }
 }
@@ -418,6 +420,7 @@ impl Sessions {
 
     pub fn reset_session(&mut self, mut session: Session) {
         session.incarnation = Arc::new(());
+        session.transport_observed_since = None;
         session.set_timeline(clamp_tempo(session.timeline));
         session.invalidate_edit_origin();
         let mut current = lock(&self.current);
@@ -2121,6 +2124,7 @@ mod tests {
                 let a = Session {
                     incarnation: Arc::new(()),
                     edit_revision: new_edit_revision(),
+                    transport_observed_since: None,
                     session_id: SessionId(NodeId::from_array([10; 8])),
                     timeline: Timeline::default(),
                     measurement: SessionMeasurement::default(),
@@ -2199,6 +2203,7 @@ mod tests {
         let current = Session {
             incarnation: Arc::new(()),
             edit_revision: new_edit_revision(),
+            transport_observed_since: None,
             session_id: SessionId(NodeId::from_array([1; 8])),
             timeline: Timeline::default(),
             measurement: SessionMeasurement::default(),
@@ -2232,6 +2237,7 @@ mod tests {
         let current = Session {
             incarnation: Arc::new(()),
             edit_revision: crate::link::sessions::new_edit_revision(),
+            transport_observed_since: None,
             session_id: SessionId(NodeId::from_array([1; 8])),
             timeline: Timeline::default(),
             measurement: SessionMeasurement::default(),
@@ -2286,6 +2292,7 @@ mod tests {
         let session = Session {
             incarnation: Arc::new(()),
             edit_revision: crate::link::sessions::new_edit_revision(),
+            transport_observed_since: None,
             session_id: SessionId::default(),
             timeline: Timeline::default(),
             measurement: SessionMeasurement::default(),

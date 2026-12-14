@@ -633,6 +633,10 @@ pub struct PeerObservation {
 }
 
 impl PeerObservation {
+    pub(crate) fn received_at(&self) -> Instant {
+        self.revision.received
+    }
+
     pub(crate) async fn invalidated(observation: Option<&Self>) {
         if let Some(observation) = observation {
             select! {
@@ -3739,6 +3743,86 @@ mod tests {
                 .any(|change| matches!(change, PeerStateChange::SessionMembership)));
             assert_eq!(peers.lock().unwrap().len(), 1);
             assert_eq!(timeouts.lock().unwrap().len(), 1);
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn transport_observed_before_same_id_replacement_cannot_refill_cache() {
+        use super::super::peers::{GatewayObserver, PeerEvent, PeerStateChange};
+        use crate::link::{
+            clock::Clock,
+            controller::{DispatchGate, SessionPeerCounter},
+            sessions::{Session, SessionId, SessionMeasurement, Sessions},
+        };
+
+        tokio::time::timeout(Duration::from_secs(3), async {
+            let (route, _retire) = MeasurementRoute::test_fixture();
+            let routes = MeasurementRoutes::default();
+            let (handoff, mut announcements) = tokio::sync::mpsc::channel(1);
+            let (events, rx_events) = tokio::sync::mpsc::channel(1);
+            let (changes, mut rx_changes) = tokio::sync::mpsc::channel(1);
+            let (measure, _requests) = tokio::sync::mpsc::channel(1);
+            let (_result, rx_result) = tokio::sync::mpsc::channel(1);
+            let (join, _joined) = tokio::sync::mpsc::channel(1);
+            let peers = Arc::new(Mutex::new(Vec::new()));
+            let node = NodeId::from_array([86; 8]);
+            let session_id = SessionId(node);
+            let play = crate::link::state::StartStopState {
+                is_playing: true,
+                timestamp: chrono::Duration::seconds(1),
+                ..Default::default()
+            };
+            let peer = PeerState {
+                node_state: NodeState {
+                    node_id: node,
+                    session_id,
+                    start_stop_state: play,
+                    ..NodeState::default()
+                },
+                ..PeerState::default()
+            };
+            let (sessions, task) = Sessions::with_dispatch_gate(
+                Session::new(session_id, peer.timeline(), SessionMeasurement::default()),
+                measure,
+                peers.clone(),
+                Clock::new(),
+                join,
+                rx_result,
+                Arc::new(DispatchGate::new_open()),
+            );
+            let _observer = GatewayObserver::new(
+                rx_events,
+                Arc::new(Mutex::new(PeerState::default())),
+                Arc::new(Mutex::new(SessionPeerCounter::default())),
+                changes,
+                peers.clone(),
+                Arc::new(Notify::new()),
+                Some(sessions.clone()),
+            )
+            .await;
+            queued_state(&handoff, &routes, &route, &peer, 30);
+            let OnEvent::PeerState(old) = announcements.recv().await.unwrap().event else {
+                panic!("expected peer state")
+            };
+            sessions.current.lock().unwrap().transport_observed_since = Some(Instant::now());
+            events.send(PeerEvent::Observed(old)).await.unwrap();
+            rx_changes.recv().await.unwrap();
+            assert_eq!(peers.lock().unwrap()[0].peer_state.start_stop_state(), Default::default());
+
+            queued_state(&handoff, &routes, &route, &peer, 30);
+            let OnEvent::PeerState(fresh) = announcements.recv().await.unwrap().event else {
+                panic!("expected peer state")
+            };
+            events.send(PeerEvent::Observed(fresh)).await.unwrap();
+            let changes = rx_changes.recv().await.unwrap();
+            assert!(matches!(
+                changes.as_slice(),
+                [PeerStateChange::SessionStartStopState(id, _, state)] if *id == session_id && *state == play
+            ));
+            task.abort();
+            let _ = task.await;
         })
         .await
         .unwrap();

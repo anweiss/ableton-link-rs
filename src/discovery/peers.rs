@@ -207,7 +207,7 @@ impl GatewayObserver {
                 self.sessions.as_ref(),
                 #[cfg(test)]
                 None,
-                |_, peers| peers.clear(),
+                |_, peers, _| peers.clear(),
             )
         })
         .await;
@@ -362,7 +362,7 @@ fn try_with_observer_state<R>(
     self_state: Option<&Mutex<PeerState>>,
     sessions: Option<&Sessions>,
     #[cfg(test)] state_ready: Option<&std::sync::atomic::AtomicUsize>,
-    action: impl FnOnce(Option<&PeerState>, &mut Vec<ControllerPeer>) -> R,
+    action: impl FnOnce(Option<&PeerState>, &mut Vec<ControllerPeer>, Option<&Session>) -> R,
 ) -> Option<R> {
     let current = match sessions {
         Some(sessions) => Some(try_state(&sessions.current)?),
@@ -383,7 +383,7 @@ fn try_with_observer_state<R>(
         ready.fetch_add(1, std::sync::atomic::Ordering::Release);
     }
     let mut peers = try_state(peers)?;
-    let result = action(self_state.as_ref(), &mut peers);
+    let result = action(self_state.as_ref(), &mut peers, current.as_deref());
     if let (Some(current), Some(others)) = (current, others.as_mut()) {
         // Current-session retry ownership survives temporary absence. A candidate
         // must not survive its last peer, even if its measurement is still running.
@@ -422,7 +422,7 @@ async fn observed_peer(
             sessions,
             #[cfg(test)]
             state_ready,
-            |self_state, peers| {
+            |self_state, peers, current| {
                 if message.ttl > 0 && deadline <= tokio::time::Instant::now() {
                     return Some(());
                 }
@@ -433,9 +433,19 @@ async fn observed_peer(
                     let changes = if message.ttl == 0 {
                         remove_peer(message.node_state.ident(), peers)
                     } else {
+                        let mut node_state = message.node_state.clone();
+                        if let Some((floor, received)) = current
+                            .filter(|session| session.session_id == node_state.session_id)
+                            .and_then(|session| session.transport_observed_since)
+                            .zip(observation.as_deref().map(|value| value.received_at()))
+                        {
+                            if received <= floor {
+                                node_state.start_stop_state = StartStopState::default();
+                            }
+                        }
                         apply_peer(
                             PeerState {
-                                node_state: message.node_state.clone(),
+                                node_state,
                                 measurement_endpoint: message.measurement_endpoint,
                                 audio_endpoint: message.audio_endpoint,
                             },
@@ -485,7 +495,7 @@ async fn saw_peer(
             sessions,
             #[cfg(test)]
             None,
-            |self_state, peers| {
+            |self_state, peers, _| {
                 let changes = apply_peer(state.clone(), peers, self_state.unwrap(), None);
                 if !changes.is_empty() {
                     slot.take().unwrap().send(changes);
@@ -586,7 +596,7 @@ async fn peer_left(
             sessions,
             #[cfg(test)]
             None,
-            |_, peers| {
+            |_, peers, _| {
                 let changes = remove_peer(node_id, peers);
                 if !changes.is_empty() {
                     slot.take().unwrap().send(changes);

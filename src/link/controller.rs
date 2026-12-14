@@ -641,6 +641,7 @@ impl Controller {
             Session {
                 incarnation: Arc::new(()),
                 edit_revision: crate::link::sessions::new_edit_revision(),
+                transport_observed_since: None,
                 session_id,
                 timeline,
                 measurement: SessionMeasurement {
@@ -1469,6 +1470,24 @@ impl SessionCommit<'_> {
         ClientCommit::Complete(changed)
     }
 
+    fn received_cached_start_stop(
+        &mut self,
+        source: SessionId,
+        advertised: Timeline,
+        incoming: StartStopState,
+        clock: Clock,
+    ) -> ClientCommit {
+        // A notification can outlive the cache entry that caused it.
+        if !self.peers.iter().any(|peer| {
+            peer.peer_state.session_id() == source
+                && peer.peer_state.start_stop_state() == incoming
+                && matches_advertised_timing(peer.peer_state.timeline(), clamp_tempo(advertised))
+        }) {
+            return ClientCommit::Complete(None);
+        }
+        self.received_start_stop(source, advertised, incoming, clock)
+    }
+
     fn received_start_stop(
         &mut self,
         source: SessionId,
@@ -1545,7 +1564,8 @@ impl SessionCommit<'_> {
         let mut session_state = *self.session;
         let mut client = *self.client;
         let changed_wire_id = self.published.session_id != session.session_id;
-        if !self.published.matches(&session) {
+        let changed_incarnation = !self.published.matches(&session);
+        if changed_incarnation {
             session_state.start_stop_state = StartStopState::default();
         }
         let before = *self.client;
@@ -1564,9 +1584,25 @@ impl SessionCommit<'_> {
                 return Err(error);
             }
         };
-        // A peer announcement can precede measurement. Do not replay a cache
-        // keyed by the same wire ID across a replacement incarnation.
-        if changed_wire_id {
+        if changed_incarnation && !changed_wire_id {
+            // Invalidate only transport: membership and audio endpoints survive.
+            let floor = Some(tokio::time::Instant::now());
+            self.current.transport_observed_since = floor;
+            for other in self
+                .others
+                .iter_mut()
+                .filter(|other| other.matches(&session))
+            {
+                other.transport_observed_since = floor;
+            }
+            for peer in self
+                .peers
+                .iter_mut()
+                .filter(|peer| peer.peer_state.session_id() == session.session_id)
+            {
+                peer.peer_state.node_state.start_stop_state = StartStopState::default();
+            }
+        } else if changed_wire_id {
             let newest = self
                 .peers
                 .iter()
@@ -1663,7 +1699,7 @@ async fn apply_received_start_stop(
                 &discovery.session_peer_counter,
                 sync,
                 discovery,
-                |state| state.received_start_stop(source, advertised, incoming, clock),
+                |state| state.received_cached_start_stop(source, advertised, incoming, clock),
             )
         })
         .await;
@@ -2254,7 +2290,7 @@ mod dispatch_gate_tests {
     }
 
     #[test]
-    fn same_id_replacement_does_not_republish_cached_transport() {
+    fn same_id_replacement_rejects_queued_transport_until_fresh_sighting() {
         ordering_fixture(|state| {
             let playing = StartStopState {
                 is_playing: true,
@@ -2281,6 +2317,32 @@ mod dispatch_gate_tests {
             state.join(&replacement, Clock::new()).unwrap();
             assert_eq!(state.session.start_stop_state, StartStopState::default());
             assert_eq!(state.peer.start_stop_state(), StartStopState::default());
+            assert!(matches!(
+                state.received_cached_start_stop(
+                    replacement.session_id,
+                    replacement.timeline,
+                    playing,
+                    Clock::new(),
+                ),
+                ClientCommit::Complete(None)
+            ));
+            assert_eq!(state.session.start_stop_state, StartStopState::default());
+            let remote = state.peers.last_mut().unwrap();
+            assert_eq!(
+                remote.peer_state.start_stop_state(),
+                StartStopState::default()
+            );
+            remote.peer_state.node_state.start_stop_state = playing;
+            assert!(matches!(
+                state.received_cached_start_stop(
+                    replacement.session_id,
+                    replacement.timeline,
+                    playing,
+                    Clock::new(),
+                ),
+                ClientCommit::Complete(_)
+            ));
+            assert_eq!(state.session.start_stop_state, playing);
         });
     }
 
@@ -5330,6 +5392,7 @@ mod dispatch_gate_tests {
             Session {
                 incarnation: Arc::new(()),
                 edit_revision: crate::link::sessions::new_edit_revision(),
+                transport_observed_since: None,
                 session_id: SessionId::default(),
                 timeline: Timeline::default(),
                 measurement: SessionMeasurement::default(),
