@@ -1,5 +1,6 @@
 use crate::platform::io_context::{retry_state, try_state};
 use std::{
+    collections::HashMap,
     fmt::{self, Display},
     mem,
     num::NonZeroU64,
@@ -10,7 +11,7 @@ use std::{
 };
 
 use chrono::Duration;
-use tokio::sync::Notify;
+use tokio::{sync::Notify, time::Instant};
 use tracing::{debug, info};
 
 use crate::{
@@ -155,21 +156,12 @@ impl Display for SessionKey {
 pub struct Session {
     pub(crate) incarnation: Arc<()>,
     pub(crate) edit_revision: Option<NonZeroU64>,
-    pub(crate) transport_observed_since: Option<tokio::time::Instant>,
     pub session_id: SessionId,
     pub timeline: Timeline,
     pub measurement: SessionMeasurement,
 }
 
 impl Session {
-    pub(crate) fn accepts_transport_observation(
-        &self,
-        received: Option<tokio::time::Instant>,
-    ) -> bool {
-        self.transport_observed_since
-            .is_none_or(|floor| received.is_some_and(|time| time > floor))
-    }
-
     pub(crate) fn matches(&self, other: &Self) -> bool {
         self.session_id == other.session_id && Arc::ptr_eq(&self.incarnation, &other.incarnation)
     }
@@ -209,7 +201,6 @@ impl Session {
             measurement,
             incarnation: Arc::new(()),
             edit_revision: new_edit_revision(),
-            transport_observed_since: None,
         }
     }
 }
@@ -267,9 +258,33 @@ pub(crate) fn new_edit_revision() -> Option<NonZeroU64> {
     allocate_edit_revision(&NEXT)
 }
 
+#[derive(Default)]
+pub(crate) struct TransportCutoffs(HashMap<SessionId, Instant>);
+
+impl TransportCutoffs {
+    pub(crate) fn accepts(&self, id: SessionId, received_at: Option<Instant>) -> bool {
+        self.0
+            .get(&id)
+            .is_none_or(|floor| received_at.is_some_and(|time| time > *floor))
+    }
+
+    pub(crate) fn reset(&mut self, id: SessionId, peers: &mut [ControllerPeer]) {
+        // Only local resets add entries. Keep the floor after a session is
+        // retired: a standalone forwarder can still hold an older observation.
+        self.0.insert(id, Instant::now());
+        for peer in peers
+            .iter_mut()
+            .filter(|peer| peer.peer_state.session_id() == id)
+        {
+            peer.peer_state.node_state.start_stop_state = Default::default();
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Sessions {
     pub(crate) published: Arc<Mutex<Session>>,
+    pub(crate) transport_cutoffs: Arc<Mutex<TransportCutoffs>>,
     pub other_sessions: Arc<Mutex<Vec<Session>>>,
     pub current: Arc<Mutex<Session>>,
     pub is_founding: Arc<Mutex<bool>>,
@@ -414,6 +429,7 @@ impl Sessions {
         (
             Self {
                 published,
+                transport_cutoffs: Default::default(),
                 other_sessions,
                 current,
                 tx_measure_peer_state,
@@ -426,13 +442,26 @@ impl Sessions {
         )
     }
 
+    /// Replace the current session. Do not call with a session or peer registry
+    /// guard held. Replacing a known wire ID invalidates its cached transport.
     pub fn reset_session(&mut self, mut session: Session) {
         session.incarnation = Arc::new(());
-        session.transport_observed_since = None;
         session.set_timeline(clamp_tempo(session.timeline));
         session.invalidate_edit_origin();
         let mut current = lock(&self.current);
         let mut others = lock(&self.other_sessions);
+        let mut cutoffs = lock(&self.transport_cutoffs);
+        let mut peers = lock(&self.peers);
+        let id = session.session_id;
+        // A later promotion can supersede this reset's publication. Fence
+        // transport now, while cache writes and promotions are excluded.
+        if current.session_id == id
+            || others.iter().any(|other| other.session_id == id)
+            || lock(&self.published).session_id == id
+            || !cutoffs.accepts(id, None)
+        {
+            cutoffs.reset(id, &mut peers);
+        }
         *current = session;
         others.clear();
     }
@@ -2069,6 +2098,7 @@ mod tests {
                 let (tx_request, _rx_request) = tokio::sync::mpsc::channel(1);
                 let mut sessions = Sessions {
                     published: Arc::new(Mutex::new(a.clone())),
+                    transport_cutoffs: Default::default(),
                     current: current.clone(),
                     other_sessions: others.clone(),
                     is_founding: Arc::new(Mutex::new(false)),
@@ -2132,7 +2162,6 @@ mod tests {
                 let a = Session {
                     incarnation: Arc::new(()),
                     edit_revision: new_edit_revision(),
-                    transport_observed_since: None,
                     session_id: SessionId(NodeId::from_array([10; 8])),
                     timeline: Timeline::default(),
                     measurement: SessionMeasurement::default(),
@@ -2211,7 +2240,6 @@ mod tests {
         let current = Session {
             incarnation: Arc::new(()),
             edit_revision: new_edit_revision(),
-            transport_observed_since: None,
             session_id: SessionId(NodeId::from_array([1; 8])),
             timeline: Timeline::default(),
             measurement: SessionMeasurement::default(),
@@ -2219,6 +2247,7 @@ mod tests {
         let (tx, _rx) = tokio::sync::mpsc::channel(1);
         let sessions = Sessions {
             published: Arc::new(Mutex::new(current.clone())),
+            transport_cutoffs: Default::default(),
             current: Arc::new(Mutex::new(current)),
             other_sessions: Arc::new(Mutex::new(Vec::new())),
             is_founding: Arc::new(Mutex::new(false)),
@@ -2245,7 +2274,6 @@ mod tests {
         let current = Session {
             incarnation: Arc::new(()),
             edit_revision: crate::link::sessions::new_edit_revision(),
-            transport_observed_since: None,
             session_id: SessionId(NodeId::from_array([1; 8])),
             timeline: Timeline::default(),
             measurement: SessionMeasurement::default(),
@@ -2300,7 +2328,6 @@ mod tests {
         let session = Session {
             incarnation: Arc::new(()),
             edit_revision: crate::link::sessions::new_edit_revision(),
-            transport_observed_since: None,
             session_id: SessionId::default(),
             timeline: Timeline::default(),
             measurement: SessionMeasurement::default(),

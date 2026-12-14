@@ -20,7 +20,7 @@ use super::{
     clock::Clock,
     ghostxform::GhostXForm,
     node::{NodeId, NodeState},
-    sessions::{Session, SessionId, SessionMeasurement, Sessions},
+    sessions::{Session, SessionId, SessionMeasurement, Sessions, TransportCutoffs},
     state::{ClientStartStopState, ClientState, SessionState, StartStopState},
     tempo,
     timeline::{
@@ -642,7 +642,6 @@ impl Controller {
             Session {
                 incarnation: Arc::new(()),
                 edit_revision: crate::link::sessions::new_edit_revision(),
-                transport_observed_since: None,
                 session_id,
                 timeline,
                 measurement: SessionMeasurement {
@@ -1171,6 +1170,7 @@ struct SessionCommit<'a> {
     published: &'a mut Session,
     current: &'a mut Session,
     others: &'a mut Vec<Session>,
+    transport_cutoffs: &'a mut TransportCutoffs,
     peers: &'a mut Vec<ControllerPeer>,
     peer: &'a mut PeerState,
     session: &'a mut SessionState,
@@ -1195,6 +1195,7 @@ fn try_session_commit<R>(
 ) -> Option<R> {
     let mut current = try_state(&sessions.current)?;
     let mut others = try_state(&sessions.other_sessions)?;
+    let mut transport_cutoffs = try_state(&sessions.transport_cutoffs)?;
     let mut peers = try_state(peers)?;
     let mut published = try_state(&sessions.published)?;
     let mut peer = try_state(peer_state)?;
@@ -1215,6 +1216,7 @@ fn try_session_commit<R>(
         published: &mut published,
         current: &mut current,
         others: &mut others,
+        transport_cutoffs: &mut transport_cutoffs,
         peers: &mut peers,
         peer: &mut peer,
         session: &mut session,
@@ -1304,6 +1306,7 @@ impl SessionCommit<'_> {
         );
         self.others.clear();
         self.peers.clear();
+        self.transport_cutoffs.reset(id, self.peers);
         self.counter.session_peer_count = 0;
         self.publish_discovery();
         Ok(changed)
@@ -1480,7 +1483,7 @@ impl SessionCommit<'_> {
         received_at: Option<tokio::time::Instant>,
         clock: Clock,
     ) -> ClientCommit {
-        if !self.current.accepts_transport_observation(received_at) {
+        if !self.transport_cutoffs.accepts(source, received_at) {
             return ClientCommit::Complete(None);
         }
         self.received_start_stop(source, advertised, incoming, clock)
@@ -1561,7 +1564,6 @@ impl SessionCommit<'_> {
         }
         let mut session_state = *self.session;
         let mut client = *self.client;
-        let changed_wire_id = self.published.session_id != session.session_id;
         let changed_incarnation = !self.published.matches(&session);
         if changed_incarnation {
             session_state.start_stop_state = StartStopState::default();
@@ -1582,25 +1584,7 @@ impl SessionCommit<'_> {
                 return Err(error);
             }
         };
-        if changed_incarnation && !changed_wire_id {
-            // Invalidate only transport: membership and audio endpoints survive.
-            let floor = Some(tokio::time::Instant::now());
-            self.current.transport_observed_since = floor;
-            for other in self
-                .others
-                .iter_mut()
-                .filter(|other| other.matches(&session))
-            {
-                other.transport_observed_since = floor;
-            }
-            for peer in self
-                .peers
-                .iter_mut()
-                .filter(|peer| peer.peer_state.session_id() == session.session_id)
-            {
-                peer.peer_state.node_state.start_stop_state = StartStopState::default();
-            }
-        } else if changed_wire_id {
+        if changed_incarnation {
             let newest = self
                 .peers
                 .iter()
@@ -2212,6 +2196,7 @@ mod dispatch_gate_tests {
             },
         );
         let mut published = current.clone();
+        let mut transport_cutoffs = TransportCutoffs::default();
         let mut others = vec![current.clone()];
         let mut peer = PeerState {
             node_state: NodeState {
@@ -2242,6 +2227,7 @@ mod dispatch_gate_tests {
             published: &mut published,
             current: &mut current,
             others: &mut others,
+            transport_cutoffs: &mut transport_cutoffs,
             peers: &mut peers,
             peer: &mut peer,
             session: &mut session,
@@ -2321,6 +2307,9 @@ mod dispatch_gate_tests {
                 state.current.measurement,
             );
             let queued_at = tokio::time::Instant::now();
+            state
+                .transport_cutoffs
+                .reset(replacement.session_id, state.peers);
             *state.current = replacement.clone();
             state.join(&replacement, Clock::new()).unwrap();
             assert_eq!(state.session.start_stop_state, StartStopState::default());
@@ -2341,8 +2330,7 @@ mod dispatch_gate_tests {
                 remote.peer_state.start_stop_state(),
                 StartStopState::default()
             );
-            let fresh_at = state.current.transport_observed_since.unwrap()
-                + std::time::Duration::from_nanos(1);
+            let fresh_at = tokio::time::Instant::now() + std::time::Duration::from_nanos(1);
             assert!(matches!(
                 state.received_observed_start_stop(
                     replacement.session_id,
@@ -2354,7 +2342,111 @@ mod dispatch_gate_tests {
                 ClientCommit::Complete(_)
             ));
             assert_eq!(state.session.start_stop_state, playing);
+
+            let replacement = Session::new(
+                replacement.session_id,
+                replacement.timeline,
+                replacement.measurement,
+            );
+            state
+                .transport_cutoffs
+                .reset(replacement.session_id, state.peers);
+            *state.current = replacement.clone();
+            state
+                .peers
+                .last_mut()
+                .unwrap()
+                .peer_state
+                .node_state
+                .start_stop_state = playing;
+            state.join(&replacement, Clock::new()).unwrap();
+            assert_eq!(state.session.start_stop_state, playing);
         });
+    }
+
+    #[tokio::test]
+    async fn leaving_before_a_reset_publishes_does_not_replay_pre_reset_transport() {
+        let controller = Controller::new(tempo::Tempo::new(120.0), Clock::new())
+            .await
+            .unwrap();
+        let mut sessions = controller.sessions.clone();
+        let initial = sessions.current.lock().unwrap().clone();
+        let away = Session::new(
+            SessionId(NodeId::from_array([141; 8])),
+            initial.timeline,
+            initial.measurement,
+        );
+        let playing = StartStopState {
+            is_playing: true,
+            timestamp: chrono::Duration::seconds(1),
+            ..Default::default()
+        };
+        for (session, node, transport) in [
+            (&initial, 142, playing),
+            (&away, 143, StartStopState::default()),
+        ] {
+            sessions.peers.lock().unwrap().push(ControllerPeer {
+                peer_state: PeerState {
+                    node_state: NodeState {
+                        node_id: NodeId::from_array([node; 8]),
+                        session_id: session.session_id,
+                        timeline: session.timeline,
+                        start_stop_state: transport,
+                    },
+                    ..Default::default()
+                },
+            });
+        }
+        let received_before_reset = tokio::time::Instant::now();
+        sessions.reset_session(initial);
+        let replacement = sessions.current.lock().unwrap().clone();
+        let publish = |queued: &Session| {
+            try_session_commit(
+                &sessions,
+                &sessions.peers,
+                &controller.peer_state,
+                &controller.session_state,
+                &controller.client_state,
+                &controller.session_peer_counter,
+                &controller.start_stop_sync_enabled,
+                &controller.discovery,
+                |state| state.join(queued, controller.clock),
+            )
+            .unwrap()
+            .unwrap()
+        };
+        {
+            let mut current = sessions.current.lock().unwrap();
+            let mut others = sessions.other_sessions.lock().unwrap();
+            others.push(std::mem::replace(&mut *current, away.clone()));
+        }
+        publish(&replacement); // Stale join notification.
+        publish(&away);
+        *sessions.current.lock().unwrap() = replacement.clone();
+        publish(&replacement);
+        assert_eq!(
+            controller.session_state.lock().unwrap().start_stop_state,
+            StartStopState::default()
+        );
+        apply_received_start_stop(
+            replacement.session_id,
+            replacement.timeline,
+            playing,
+            Some(received_before_reset),
+            &sessions,
+            &controller.peer_state,
+            &controller.session_state,
+            &controller.client_state,
+            &controller.start_stop_sync_enabled,
+            &controller.discovery,
+            controller.clock,
+            &controller.managed_tempo_callback,
+        )
+        .await;
+        assert_eq!(
+            controller.session_state.lock().unwrap().start_stop_state,
+            StartStopState::default()
+        );
     }
 
     #[test]
@@ -5428,7 +5520,6 @@ mod dispatch_gate_tests {
             Session {
                 incarnation: Arc::new(()),
                 edit_revision: crate::link::sessions::new_edit_revision(),
-                transport_observed_since: None,
                 session_id: SessionId::default(),
                 timeline: Timeline::default(),
                 measurement: SessionMeasurement::default(),

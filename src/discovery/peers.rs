@@ -14,7 +14,7 @@ use tracing::debug;
 use crate::link::{
     controller::{gated_recv, DispatchGate, SessionPeerCounter},
     node::{NodeId, NodeState},
-    sessions::{Session, SessionId, Sessions},
+    sessions::{Session, SessionId, Sessions, TransportCutoffs},
     state::StartStopState,
     timeline::Timeline,
 };
@@ -211,7 +211,7 @@ impl GatewayObserver {
                 self.sessions.as_ref(),
                 #[cfg(test)]
                 None,
-                |_, peers, _, _| peers.clear(),
+                |_, peers, _| peers.clear(),
             )
         })
         .await;
@@ -377,7 +377,7 @@ fn try_with_observer_state<R>(
     self_state: Option<&Mutex<PeerState>>,
     sessions: Option<&Sessions>,
     #[cfg(test)] state_ready: Option<&std::sync::atomic::AtomicUsize>,
-    action: impl FnOnce(Option<&PeerState>, &mut Vec<ControllerPeer>, Option<&Session>, &[Session]) -> R,
+    action: impl FnOnce(Option<&PeerState>, &mut Vec<ControllerPeer>, Option<&TransportCutoffs>) -> R,
 ) -> Option<R> {
     let current = match sessions {
         Some(sessions) => Some(try_state(&sessions.current)?),
@@ -385,6 +385,10 @@ fn try_with_observer_state<R>(
     };
     let mut others = match sessions {
         Some(sessions) => Some(try_state(&sessions.other_sessions)?),
+        None => None,
+    };
+    let cutoffs = match sessions {
+        Some(sessions) => Some(try_state(&sessions.transport_cutoffs)?),
         None => None,
     };
     // The receive path holds ingress while reading this identity. Release its
@@ -398,12 +402,7 @@ fn try_with_observer_state<R>(
         ready.fetch_add(1, std::sync::atomic::Ordering::Release);
     }
     let mut peers = try_state(peers)?;
-    let result = action(
-        self_state.as_ref(),
-        &mut peers,
-        current.as_deref(),
-        others.as_deref().map_or(&[], Vec::as_slice),
-    );
+    let result = action(self_state.as_ref(), &mut peers, cutoffs.as_deref());
     if let (Some(current), Some(others)) = (current, others.as_mut()) {
         // Current-session retry ownership survives temporary absence. A candidate
         // must not survive its last peer, even if its measurement is still running.
@@ -443,7 +442,7 @@ async fn observed_peer<T: From<ObservedPeerChanges>>(
             sessions,
             #[cfg(test)]
             state_ready,
-            |self_state, peers, current, others| {
+            |self_state, peers, cutoffs| {
                 if message.ttl > 0 && deadline <= tokio::time::Instant::now() {
                     return Some(());
                 }
@@ -455,9 +454,8 @@ async fn observed_peer<T: From<ObservedPeerChanges>>(
                         remove_peer(message.node_state.ident(), peers)
                     } else {
                         let mut node_state = message.node_state.clone();
-                        let stale_transport = current.into_iter().chain(others).any(|session| {
-                            session.session_id == node_state.session_id
-                                && !session.accepts_transport_observation(received_at)
+                        let stale_transport = cutoffs.is_some_and(|cutoffs| {
+                            !cutoffs.accepts(node_state.session_id, received_at)
                         });
                         if stale_transport {
                             node_state.start_stop_state = StartStopState::default();
@@ -523,13 +521,8 @@ async fn saw_peer<T: From<ObservedPeerChanges>>(
             sessions,
             #[cfg(test)]
             None,
-            |self_state, peers, current, others| {
-                if current
-                    .into_iter()
-                    .chain(others)
-                    .filter(|session| session.session_id == state.session_id())
-                    .any(|session| !session.accepts_transport_observation(None))
-                {
+            |self_state, peers, cutoffs| {
+                if cutoffs.is_some_and(|cutoffs| !cutoffs.accepts(state.session_id(), None)) {
                     state.node_state.start_stop_state = StartStopState::default();
                 }
                 let changes = apply_peer(state.clone(), peers, self_state.unwrap(), None, false);
@@ -650,7 +643,7 @@ async fn peer_left<T: From<ObservedPeerChanges>>(
             sessions,
             #[cfg(test)]
             None,
-            |_, peers, _, _| {
+            |_, peers, _| {
                 let changes = remove_peer(node_id, peers);
                 if !changes.is_empty() {
                     slot.take().unwrap().send(

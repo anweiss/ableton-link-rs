@@ -3813,11 +3813,12 @@ mod tests {
         };
 
         tokio::time::timeout(Duration::from_secs(3), async {
-          for (managed, known_receive, retained) in [
-              (true, true, false),
-              (true, true, true),
-              (false, true, false),
-              (false, false, false),
+          for (managed, known_receive, switched_out, retired) in [
+              (true, true, false, false),
+              (true, true, true, false),
+              (false, true, false, false),
+              (false, false, false, false),
+              (false, true, true, true),
           ] {
             let (route, _retire) = MeasurementRoute::test_fixture();
             let routes = MeasurementRoutes::default();
@@ -3847,7 +3848,7 @@ mod tests {
                 },
                 ..PeerState::default()
             };
-            let (sessions, task) = Sessions::with_dispatch_gate(
+            let (mut sessions, task) = Sessions::with_dispatch_gate(
                 Session::new(session_id, peer.timeline(), SessionMeasurement::default()),
                 measure,
                 peers.clone(),
@@ -3856,7 +3857,7 @@ mod tests {
                 rx_result,
                 Arc::new(DispatchGate::new_open()),
             );
-            let _observer = GatewayObserver::new(
+            let mut observer = GatewayObserver::new(
                 rx_events,
                 Arc::new(Mutex::new(PeerState::default())),
                 Arc::new(Mutex::new(SessionPeerCounter::default())),
@@ -3887,24 +3888,42 @@ mod tests {
             if !known_receive {
                 old.observation = None;
             }
-            {
+            let original = sessions.current.lock().unwrap().clone();
+            sessions.reset_session(original);
+            if switched_out {
+                peers.lock().unwrap().push(super::super::peers::ControllerPeer {
+                    peer_state: PeerState {
+                        node_state: NodeState {
+                            start_stop_state: Default::default(),
+                            ..peer.node_state.clone()
+                        },
+                        audio_endpoint: Some(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 20809)),
+                        ..peer.clone()
+                    },
+                });
                 let mut current = sessions.current.lock().unwrap();
-                current.transport_observed_since = Some(Instant::now());
-                if retained {
-                    sessions.other_sessions.lock().unwrap()[0] = current.clone();
-                    *current = Session::new(
-                        SessionId::default(),
-                        peer.timeline(),
-                        SessionMeasurement::default(),
-                    );
-                }
+                sessions.other_sessions.lock().unwrap().push(current.clone());
+                *current = Session::new(
+                    SessionId::default(),
+                    peer.timeline(),
+                    SessionMeasurement::default(),
+                );
+            }
+            if retired {
+                observer.forget_session(Arc::new(Mutex::new(session_id)));
+                assert!(peers.lock().unwrap().is_empty());
+                assert!(sessions.other_sessions.lock().unwrap().is_empty());
             }
             events.send(PeerEvent::Observed(old)).await.unwrap();
-            rx_changes.recv().await.unwrap();
+            let changes = rx_changes.recv().await.unwrap();
+            assert!(!changes
+                .iter()
+                .any(|change| matches!(change, PeerStateChange::SessionStartStopState(_, _, state) if *state != Default::default())));
             assert_eq!(
                 peers.lock().unwrap()[0].peer_state.start_stop_state(),
                 Default::default(),
-                "managed={managed}, known_receive={known_receive}, retained={retained}",
+                "managed={managed}, known_receive={known_receive}, \
+                 switched_out={switched_out}, retired={retired}",
             );
 
             let fresh = if managed {
