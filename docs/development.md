@@ -6,16 +6,15 @@ Repository paths and shell commands below are relative to the repository root.
 
 ## Features
 
-* **Full Link Protocol Support**: Implements the complete Ableton Link specification for tempo, timeline, and start/stop synchronization
+* **Link Classic**: Synchronizes tempo, beat and phase, with optional start/stop sync. Arrangement sync is not supported; see the [README](../README.md#architecture-at-a-glance) for mixed-peer limits
 * **`no_std` Support**: Core types (`Beats`, `Tempo`, `Timeline`, `GhostXForm`, `StartStopState`, `NodeId`, phase math) work in `no_std` environments with `alloc`
 * **Async/Await**: Built on Tokio for efficient asynchronous network operations
 * **Cross-Platform**: Works on macOS, Linux, and Windows with platform-specific optimizations
 * **Platform-Specific Timing**: High-resolution clocks using `mach_absolute_time` (macOS), `clock_gettime` (Linux), and `QueryPerformanceCounter` (Windows)
 * **Session Management**: Automatic peer discovery, session state synchronization, and callbacks for tempo and peer audio-endpoint changes
-* **Start/Stop Sync**: Synchronization of play/stop states across devices
 * **Memory Safe**: Uses Rust's ownership system for safe concurrent networking. The package sets `unsafe_code = "deny"` in `[lints.rust]`, covering examples and tests as well as the library. Unix indexed multicast egress uses safe `rustix` APIs; Windows example console mode uses the dev-only `crossterm` wrapper. Darwin memberships use libc 0.2.191's native RFC 3678 types/constants instead of a repository-maintained ABI layout. Remaining narrowly scoped exceptions cover unicast egress options, Darwin indexed memberships, Unix topology descriptor registration and Windows topology notifications; this is not yet an entirely safe-Rust codebase
 * **Ingress-Aware Discovery**: On Linux, macOS and Windows, managed discovery receives the OS interface index with each datagram and selects that interface's registered response socket, not a source-address prefix match. Raw topology notifications invalidate older leases even when the final interface snapshot is unchanged. Address-keyed groups retain duplicate-address adapters; memberships and egress select the interface by index. Optional `std` dependencies include `socket-pktinfo`, Unix `nix`, and Windows SDK bindings. See [discovery interface behavior and evidence](discovery-ingress.md) for platform fixtures and remaining limits
-* **LinkAudio (optional)**: Stream PCM audio between Link peers, aligned to the shared beat grid, behind the optional `audio` feature — a fully safe-Rust port of the upstream LinkAudio subsystem
+* **LinkAudio (optional)**: Stream PCM audio between Link peers, aligned to the shared beat grid. The `audio` feature implements this streaming path in safe Rust
 
 ## Architecture
 
@@ -76,7 +75,7 @@ ableton-link-rs
 
 | Feature | Default | Description |
 |---------|---------|-------------|
-| `std` | ✅ | Full functionality including networking, async, and peer discovery |
+| `std` | ✅ | Networking, peer discovery, and the async Link API |
 | `audio` | ❌ | LinkAudio: publish and receive PCM audio channels over the Link session. Implies `std`. |
 
 Without `std`, core timing types, math and wire encoding are available (requires `alloc`).
@@ -90,7 +89,7 @@ Without `std`, core timing types, math and wire encoding are available (requires
 | macOS | 10.15+ |
 | Linux | glibc 2.28+; `libasound2-dev` for repository tests and examples that build Rodio |
 | Windows | Windows 10+ |
-| ESP32 | ESP-IDF v5.3+, espup toolchain |
+| ESP32 timing core (`no_std`) | espup toolchain; the networked example is not supported |
 
 Rodio is a development dependency for the RustHut and LinkAudio examples and
 their shared playback helpers. Normal library builds, including those with the
