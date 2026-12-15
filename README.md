@@ -77,6 +77,9 @@ between audio-enabled peers. Core timing types can also be used without either
 network path. See the [component and network diagrams](docs/architecture.md)
 for feature boundaries, discovery and audio flow.
 
+Arrangement sync is not supported. An upstream peer with arrangement sync
+enabled does not follow Classic-only start/stop commands.
+
 ## Examples
 
 ```bash

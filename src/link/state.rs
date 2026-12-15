@@ -109,9 +109,8 @@ pub struct SessionState {
 pub struct ClientState {
     pub timeline: Timeline,
     /// The session that `timeline` was captured from. Used to detect when the
-    /// local peer has joined a new session even if the timeline value itself
-    /// happens to be numerically unchanged, so grace-period handling for
-    /// local modifications isn't fooled by a coincidental timeline match.
+    /// local peer has joined a new session even if the timeline is numerically
+    /// unchanged, and to match LinkAudio buffers against the captured session.
     ///
     /// `SessionId` lives in the `std`-only `sessions` module, so this field
     /// is only present when the `std` feature is enabled; `no_std` builds
