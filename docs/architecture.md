@@ -108,7 +108,7 @@ or a complete protocol trace.
 
 | Path | Endpoint and responsibility |
 | --- | --- |
-| Link Classic discovery | Multicast `224.76.78.75:20808` plus unicast responses; shared timeline, session identity, start/stop state, optional arrangement (`artl`), and endpoint advertisements |
+| Link Classic discovery | Multicast `224.76.78.75:20808` plus unicast responses; shared timeline, session identity, start/stop state and endpoint advertisements |
 | Managed clock measurement | Unicast to `mep4`; uses the captured interface-bound discovery registration for both PING and PONG, not a second fixed port |
 | LinkAudio | Separate IPv4 UDP socket with an OS-assigned port advertised as `aep4`; channel announcements, requests, PCM buffers and audio-protocol PING/PONG |
 

@@ -402,8 +402,10 @@ test or unexecuted platform fixture.
 ## Source migration
 
 `PeerStateMessageType` adds `expires_at: Option<tokio::time::Instant>` and
-`observation: Option<Arc<PeerObservation>>`. Standalone literals use None for both;
-managed forwarders retain both fields and the wire TTL. `PeerEvent::Observed` must
+`observation: Option<Arc<PeerObservation>>`. Forwarders retain both fields and the wire
+TTL. Custom receivers can omit `expires_at`, but use
+`PeerObservation::standalone(received_at)` with the original receive time so fresh
+transport can be accepted after a session reset. `PeerEvent::Observed` must
 be forwarded intact to `GatewayObserver`; managed BYEBYE is a zero-TTL peer-state
 withdrawal. Session construction uses `Session::new`; requests/results and standalone
 measurement/result helpers use the originating `SessionKey` (`session.key()`). The

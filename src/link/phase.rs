@@ -3,7 +3,7 @@ use chrono::Duration;
 use super::beats::Beats;
 use super::timeline::Timeline;
 
-pub(crate) fn narrow(beats: i128) -> Beats {
+fn narrow(beats: i128) -> Beats {
     Beats::from_microbeats(beats.clamp(i64::MIN as i128, i64::MAX as i128) as i64)
 }
 
@@ -32,7 +32,7 @@ fn next_phase_match_wide(x: i128, target: i128, quantum: i128) -> i128 {
     x.saturating_add(offset)
 }
 
-pub(crate) fn closest_phase_match_wide(x: i128, target: i128, quantum: i128) -> i128 {
+fn closest_phase_match_wide(x: i128, target: i128, quantum: i128) -> i128 {
     let quantum = quantum.abs();
     if quantum == 0 {
         return x;
@@ -67,7 +67,7 @@ pub fn closest_phase_match(x: Beats, target: Beats, quantum: Beats) -> Beats {
     ))
 }
 
-pub(crate) fn to_phase_encoded_microbeats(tl: &Timeline, time: Duration, quantum: Beats) -> i128 {
+fn to_phase_encoded_microbeats(tl: &Timeline, time: Duration, quantum: Beats) -> i128 {
     let beat = tl.microbeats_at(time);
     closest_phase_match_wide(
         beat,

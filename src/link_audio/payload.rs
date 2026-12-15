@@ -65,7 +65,7 @@ where
     F: FnMut(u32, &mut ByteStreamReader<'_>) -> Result<()>,
 {
     let mut reader = ByteStreamReader::new(data);
-    while reader.remaining() >= ENTRY_HEADER_SIZE as usize {
+    while !reader.is_empty() {
         let key = reader.read_u32()?;
         let size = reader.read_u32()? as usize;
         let body = reader.read_bytes(size)?;
@@ -73,6 +73,25 @@ where
         visit(key, &mut body_reader)?;
     }
     Ok(())
+}
+
+fn decode_entry<T: Entry>(reader: &mut ByteStreamReader<'_>) -> Result<T> {
+    let value = T::decode_body(reader)?;
+    if !reader.is_empty() {
+        return Err(AudioError::Invalid("payload entry has trailing bytes"));
+    }
+    Ok(value)
+}
+
+pub(crate) fn find_entry<T: Entry>(data: &[u8]) -> Result<Option<T>> {
+    let mut entry = None;
+    parse_payload(data, |key, reader| {
+        if key == T::KEY {
+            entry = Some(decode_entry(reader)?);
+        }
+        Ok(())
+    })?;
+    Ok(entry)
 }
 
 /// Truncates a name to the maximum size allowed on the wire, respecting UTF-8
@@ -420,7 +439,7 @@ impl AudioBuffer {
 
     /// Decodes a bare audio buffer message body written by [`Self::encode_raw`].
     pub fn decode_raw(data: &[u8]) -> Result<Self> {
-        Self::decode_body(&mut ByteStreamReader::new(data))
+        decode_entry(&mut ByteStreamReader::new(data))
     }
 }
 
@@ -565,13 +584,13 @@ impl PeerAnnouncement {
         parse_payload(data, |key, reader| {
             match key {
                 SESSION_MEMBERSHIP_KEY => {
-                    announcement.session_id = SessionMembership::decode_body(reader)?.session_id;
+                    announcement.session_id = decode_entry::<SessionMembership>(reader)?.session_id;
                 }
                 PEER_INFO_KEY => {
-                    announcement.peer_info = PeerInfo::decode_body(reader)?;
+                    announcement.peer_info = decode_entry(reader)?;
                 }
                 CHANNEL_ANNOUNCEMENTS_KEY => {
-                    announcement.channels = ChannelAnnouncements::decode_body(reader)?;
+                    announcement.channels = decode_entry(reader)?;
                 }
                 _ => {}
             }
@@ -598,17 +617,10 @@ impl ChannelRequest {
     }
 
     pub fn from_payload(peer_id: Id, data: &[u8]) -> Result<Self> {
-        let mut request = ChannelRequest {
+        Ok(ChannelRequest {
             peer_id,
-            ..Default::default()
-        };
-        parse_payload(data, |key, reader| {
-            if key == CHANNEL_ID_KEY {
-                request.channel_id = ChannelId::decode_body(reader)?.id;
-            }
-            Ok(())
-        })?;
-        Ok(request)
+            channel_id: find_entry::<ChannelId>(data)?.unwrap_or_default().id,
+        })
     }
 }
 
@@ -867,6 +879,22 @@ mod tests {
     }
 
     #[test]
+    fn raw_audio_buffer_accepts_exact_body_and_rejects_an_appended_byte() {
+        let buffer = valid_buffer();
+        let mut bytes = buffer.encode_raw();
+        let decoded = AudioBuffer::decode_raw(&bytes).unwrap();
+        assert_eq!(decoded.channel_id, buffer.channel_id);
+        assert_eq!(decoded.num_frames(), 2);
+        assert_eq!(decoded.bytes, buffer.bytes);
+
+        bytes.push(0);
+        assert!(matches!(
+            AudioBuffer::decode_raw(&bytes),
+            Err(AudioError::Invalid("payload entry has trailing bytes"))
+        ));
+    }
+
+    #[test]
     fn audio_buffer_rejects_zero_sample_rate() {
         let mut buffer = valid_buffer();
         buffer.sample_rate = 0;
@@ -953,6 +981,34 @@ mod tests {
         })
         .unwrap_err();
         assert!(matches!(err, AudioError::Invalid(_)));
+    }
+
+    #[test]
+    fn channel_bye_sequence_rejects_missing_elements() {
+        let byes = ChannelByes {
+            byes: vec![ChannelBye { id: id(1) }],
+        };
+        let mut bytes = byes.to_payload();
+        assert_eq!(
+            find_entry::<ChannelByes>(&bytes).unwrap().unwrap().byes,
+            byes.byes
+        );
+        bytes[8..12].copy_from_slice(&2u32.to_be_bytes());
+        assert!(find_entry::<ChannelByes>(&bytes).is_err());
+    }
+
+    #[test]
+    fn audio_entry_reader_rejects_incomplete_payload_without_consuming_other_entry_types() {
+        let time = HostTime {
+            time: Duration::microseconds(123),
+        };
+        let mut bytes = time.to_payload();
+        bytes.push(0);
+        assert!(find_entry::<HostTime>(&bytes).is_err());
+
+        bytes[4..8].copy_from_slice(&(time.body_size() + 1).to_be_bytes());
+        assert!(find_entry::<HostTime>(&bytes).is_err());
+        assert!(find_entry::<ChannelId>(&bytes).unwrap().is_none());
     }
 
     #[test]

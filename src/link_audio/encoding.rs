@@ -112,11 +112,11 @@ impl<'a> ByteStreamReader<'a> {
         F: FnMut(&mut Self) -> Result<T>,
     {
         let count = self.read_u32()? as usize;
-        let mut out = Vec::with_capacity(count.min(self.remaining()));
+        if count > self.remaining() {
+            return Err(AudioError::Range("truncated element sequence"));
+        }
+        let mut out = Vec::with_capacity(count);
         for _ in 0..count {
-            if self.is_empty() {
-                break;
-            }
             out.push(f(self)?);
         }
         Ok(out)

@@ -93,119 +93,6 @@ impl Default for ClientStartStopState {
     }
 }
 
-pub const ARRANGEMENT_TIMELINE_HEADER_KEY: u32 = u32::from_be_bytes(*b"artl");
-pub const ARRANGEMENT_TIMELINE_SIZE: u32 = 24;
-pub const ARRANGEMENT_TIMELINE_HEADER: PayloadEntryHeader = PayloadEntryHeader {
-    key: ARRANGEMENT_TIMELINE_HEADER_KEY,
-    size: ARRANGEMENT_TIMELINE_SIZE,
-};
-
-/// Shared arrangement origin and launch position in the session's beat domain.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct ArrangementTimeline {
-    pub beat_origin: Beats,
-    pub launch_beats: Beats,
-    /// Ordering timestamp in session (ghost) time.
-    pub timestamp: Duration,
-}
-
-impl Encode for ArrangementTimeline {
-    fn encode_to(&self, out: &mut Vec<u8>) -> core::result::Result<(), encoding::EncodeError> {
-        self.beat_origin.encode_to(out)?;
-        self.launch_beats.encode_to(out)?;
-        super::micros(self.timestamp).encode_to(out)
-    }
-
-    fn encoded_size(&self) -> usize {
-        ARRANGEMENT_TIMELINE_SIZE as usize
-    }
-}
-
-impl Decode for ArrangementTimeline {
-    fn decode_from(bytes: &[u8]) -> core::result::Result<(Self, usize), encoding::DecodeError> {
-        let (beat_origin, origin_size) = Beats::decode_from(bytes)?;
-        let (launch_beats, launch_size) = Beats::decode_from(&bytes[origin_size..])?;
-        let (timestamp, time_size) = i64::decode_from(&bytes[origin_size + launch_size..])?;
-        Ok((
-            Self {
-                beat_origin,
-                launch_beats,
-                timestamp: Duration::microseconds(timestamp),
-            },
-            origin_size + launch_size + time_size,
-        ))
-    }
-}
-
-impl ArrangementTimeline {
-    /// Encodes the complete `artl` entry, including its type and size header.
-    pub fn encode(&self) -> Result<Vec<u8>> {
-        let mut bytes = ARRANGEMENT_TIMELINE_HEADER.encode()?;
-        self.encode_to(&mut bytes)?;
-        Ok(bytes)
-    }
-}
-
-/// Client arrangement origin and launch position in local host time.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct ClientArrangementTimeline {
-    pub beat_origin: Beats,
-    pub launch_time: Duration,
-    pub timestamp: Duration,
-}
-
-/// Arrangement position as seen by an application, without a wire revision.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct ApiArrangementTimeline {
-    pub beat_origin: Beats,
-    pub launch_time: Duration,
-}
-
-/// Arrangement carried by an accepted client snapshot. Its generation ties the
-/// origin to the timeline in that snapshot, not to an expiring local override.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StampedArrangementTimeline {
-    pub timeline: ClientArrangementTimeline,
-    pub generation: u64,
-}
-
-#[cfg(feature = "std")]
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-// Low bit is the mode; the remaining bits are the disabled-generation counter.
-pub(crate) struct ArrangementSync(pub(crate) u64);
-
-#[cfg(feature = "std")]
-impl ArrangementSync {
-    pub(crate) fn enabled(self) -> bool {
-        self.0 & 1 != 0
-    }
-
-    pub(crate) fn with_enabled(self, enabled: bool) -> Self {
-        match (self.enabled(), enabled) {
-            (false, true) if self.0 < u64::MAX - 1 => Self(self.0 | 1),
-            (true, false) => Self(self.0 + 1),
-            _ => self,
-        }
-    }
-
-    pub(crate) fn stamp(self, timeline: ClientArrangementTimeline) -> StampedArrangementTimeline {
-        StampedArrangementTimeline {
-            timeline,
-            generation: self.0 >> 1,
-        }
-    }
-
-    pub(crate) fn resolve(self, mut state: ClientState) -> ClientState {
-        if state
-            .arrangement_timeline
-            .is_some_and(|arrangement| !self.enabled() || arrangement.generation != self.0 >> 1)
-        {
-            state.fold_arrangement();
-        }
-        state
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct ControllerClientState {
     pub state: ClientState,
@@ -215,7 +102,6 @@ pub struct ControllerClientState {
 pub struct SessionState {
     pub timeline: Timeline,
     pub start_stop_state: StartStopState,
-    pub arrangement_timeline: Option<ArrangementTimeline>,
     pub ghost_x_form: GhostXForm,
 }
 
@@ -223,8 +109,8 @@ pub struct SessionState {
 pub struct ClientState {
     pub timeline: Timeline,
     /// The session that `timeline` was captured from. Used to detect when the
-    /// local peer has joined a new session even if the timeline value itself
-    /// happens to be numerically unchanged.
+    /// local peer has joined a new session even if the timeline is numerically
+    /// unchanged, and to match LinkAudio buffers against the captured session.
     ///
     /// `SessionId` lives in the `std`-only `sessions` module, so this field
     /// is only present when the `std` feature is enabled; `no_std` builds
@@ -232,17 +118,6 @@ pub struct ClientState {
     #[cfg(feature = "std")]
     pub timeline_session_id: super::sessions::SessionId,
     pub start_stop_state: ClientStartStopState,
-    pub arrangement_timeline: Option<StampedArrangementTimeline>,
-}
-
-#[cfg(feature = "std")]
-impl ClientState {
-    pub(crate) fn fold_arrangement(&mut self) {
-        if let Some(arrangement) = self.arrangement_timeline.take() {
-            self.timeline.beat_origin =
-                self.timeline.beat_origin - arrangement.timeline.beat_origin;
-        }
-    }
 }
 
 #[cfg(test)]

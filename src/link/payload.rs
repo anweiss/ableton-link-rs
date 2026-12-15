@@ -17,10 +17,7 @@ use crate::{
         },
         node::NodeState,
         sessions::{SessionMembership, SESSION_MEMBERSHIP_HEADER_KEY, SESSION_MEMBERSHIP_SIZE},
-        state::{
-            ArrangementTimeline, StartStopState, ARRANGEMENT_TIMELINE_HEADER_KEY,
-            ARRANGEMENT_TIMELINE_SIZE, START_STOP_STATE_HEADER_KEY, START_STOP_STATE_SIZE,
-        },
+        state::{StartStopState, START_STOP_STATE_HEADER_KEY, START_STOP_STATE_SIZE},
         timeline::{Timeline, TIMELINE_HEADER_KEY, TIMELINE_SIZE},
     },
 };
@@ -77,19 +74,13 @@ impl Payload {
 
 impl From<NodeState> for Payload {
     fn from(value: NodeState) -> Self {
-        let mut payload = Payload {
+        Payload {
             entries: vec![
                 PayloadEntry::Timeline(value.timeline),
                 PayloadEntry::SessionMembership((value.session_id).into()),
                 PayloadEntry::StartStopState(value.start_stop_state),
             ],
-        };
-        if let Some(arrangement) = value.arrangement_timeline {
-            payload
-                .entries
-                .push(PayloadEntry::ArrangementTimeline(arrangement));
         }
-        payload
     }
 }
 
@@ -128,14 +119,20 @@ fn wire_micros(time: Duration) -> Result<i64> {
 /// it's used: an entry must fit in what's left (with checked arithmetic, so a
 /// huge size can't wrap), and a known entry's declared size must be its real
 /// size, as upstream requires an entry to consume exactly its declared bytes.
-/// Unknown entries (and `aep6`) are skipped by their declared size. Trailing
-/// bytes too short for an entry header are ignored, as before.
-pub fn decode(payload: &mut Payload, mut data: &[u8]) -> Result<()> {
+/// Unknown entries (and `aep6`) are skipped by their declared size.
+pub fn decode(payload: &mut Payload, data: &[u8]) -> Result<()> {
+    decode_with_audio_family(payload, data).map(|_| ())
+}
+
+pub(crate) fn decode_with_audio_family(payload: &mut Payload, mut data: &[u8]) -> Result<bool> {
     use crate::link::error::Error;
 
-    while data.len() >= PAYLOAD_ENTRY_HEADER_SIZE {
-        let (header, _) =
-            encoding::decode_from_slice::<PayloadEntryHeader>(&data[..PAYLOAD_ENTRY_HEADER_SIZE])?;
+    let mut has_ipv6_audio = false;
+    while !data.is_empty() {
+        let header_bytes = data
+            .get(..PAYLOAD_ENTRY_HEADER_SIZE)
+            .ok_or(Error::Protocol("truncated payload entry header"))?;
+        let (header, _) = encoding::decode_from_slice::<PayloadEntryHeader>(header_bytes)?;
         let end = usize::try_from(header.size)
             .ok()
             .and_then(|size| PAYLOAD_ENTRY_HEADER_SIZE.checked_add(size))
@@ -171,12 +168,6 @@ pub fn decode(payload: &mut Payload, mut data: &[u8]) -> Result<()> {
                     encoding::decode_from_slice(body)?.0,
                 ))
             }
-            ARRANGEMENT_TIMELINE_HEADER_KEY => {
-                sized(ARRANGEMENT_TIMELINE_SIZE)?;
-                Some(PayloadEntry::ArrangementTimeline(
-                    encoding::decode_from_slice(body)?.0,
-                ))
-            }
             MEASUREMENT_ENDPOINT_V4_HEADER_KEY => {
                 sized(MEASUREMENT_ENDPOINT_V4_SIZE)?;
                 Some(PayloadEntry::MeasurementEndpointV4(
@@ -204,6 +195,8 @@ pub fn decode(payload: &mut Payload, mut data: &[u8]) -> Result<()> {
                         "unexpected aep6 payload entry size {}, expected {}",
                         header.size, AUDIO_ENDPOINT_V6_SIZE
                     );
+                } else {
+                    has_ipv6_audio = true;
                 }
                 debug!("skipping unsupported aep6 (IPv6 audio endpoint) payload entry");
                 None
@@ -232,7 +225,7 @@ pub fn decode(payload: &mut Payload, mut data: &[u8]) -> Result<()> {
         data = &data[end..];
     }
 
-    Ok(())
+    Ok(has_ipv6_audio)
 }
 
 #[derive(Debug)]
@@ -243,7 +236,6 @@ pub enum PayloadEntry {
     Timeline(Timeline),
     SessionMembership(SessionMembership),
     StartStopState(StartStopState),
-    ArrangementTimeline(ArrangementTimeline),
     MeasurementEndpointV4(MeasurementEndpointV4),
     AudioEndpointV4(AudioEndpointV4),
 }
@@ -257,7 +249,6 @@ impl PayloadEntry {
             PayloadEntry::Timeline(_) => TIMELINE_SIZE,
             PayloadEntry::SessionMembership(_) => SESSION_MEMBERSHIP_SIZE,
             PayloadEntry::StartStopState(_) => START_STOP_STATE_SIZE,
-            PayloadEntry::ArrangementTimeline(_) => ARRANGEMENT_TIMELINE_SIZE,
             PayloadEntry::MeasurementEndpointV4(_) => MEASUREMENT_ENDPOINT_V4_SIZE,
             PayloadEntry::AudioEndpointV4(_) => AUDIO_ENDPOINT_V4_SIZE,
         }
@@ -271,7 +262,6 @@ impl PayloadEntry {
             PayloadEntry::Timeline(timeline) => timeline.encode(),
             PayloadEntry::SessionMembership(session_membership) => session_membership.encode(),
             PayloadEntry::StartStopState(start_stop_state) => start_stop_state.encode(),
-            PayloadEntry::ArrangementTimeline(arrangement) => arrangement.encode(),
             PayloadEntry::MeasurementEndpointV4(measurement_endpoint_v4) => {
                 measurement_endpoint_v4.encode()
             }
@@ -386,71 +376,6 @@ mod tests {
         tempo::Tempo,
         timeline::Timeline,
     };
-
-    #[test]
-    fn arrangement_wire_matches_upstream_peer_payloads() {
-        // Independently generated by tests/fixtures/arrangement_wire.cpp,
-        // compiled against Ableton/link 84320bd and its pre-series 5907ce3.
-        const BASE: &str = concat!(
-            "746d6c6e00000018000000000007a120000000000016e360ffffffffffffff9c",
-            "73657373000000080102030405060708",
-            "7374737400000011010000000000225510000000000000012c",
-        );
-        const ARTL: &str = "6172746c00000018ffffffffffeced3000000000002625a0ffffffffffffffd6";
-        const ENDPOINTS: &str = "6d65703400000006c000020151496165703400000006c0000202514a";
-        let arrangement = ArrangementTimeline {
-            beat_origin: Beats::new(-1.25),
-            launch_beats: Beats::new(2.5),
-            timestamp: Duration::microseconds(-42),
-        };
-        assert_eq!(arrangement.encode().unwrap(), hex::decode(ARTL).unwrap());
-
-        for (timeline, artl) in [(None, ""), (Some(arrangement), ARTL)] {
-            let peer = PeerState {
-                node_state: NodeState {
-                    node_id: NodeId([8, 7, 6, 5, 4, 3, 2, 1]),
-                    session_id: SessionId(NodeId([1, 2, 3, 4, 5, 6, 7, 8])),
-                    timeline: Timeline {
-                        tempo: Tempo::new(120.0),
-                        beat_origin: Beats::new(1.5),
-                        time_origin: Duration::microseconds(-100),
-                    },
-                    start_stop_state: StartStopState {
-                        is_playing: true,
-                        beats: Beats::new(2.25),
-                        timestamp: Duration::microseconds(300),
-                    },
-                    arrangement_timeline: timeline,
-                },
-                measurement_endpoint: Some("192.0.2.1:20809".parse().unwrap()),
-                audio_endpoint: Some("192.0.2.2:20810".parse().unwrap()),
-            };
-            let bytes = hex::decode([BASE, artl, ENDPOINTS].concat()).unwrap();
-            let payload = Payload::from(peer.clone());
-            assert_eq!(payload.size() as usize, bytes.len());
-            assert_eq!(payload.encode().unwrap(), bytes);
-            let decoded = crate::discovery::messages::parse_payload(&bytes).unwrap();
-            assert_eq!(
-                NodeState::from_payload(peer.ident(), &decoded),
-                peer.node_state
-            );
-            assert_eq!(decoded.encode().unwrap(), bytes);
-        }
-
-        let mut bytes = hex::decode([BASE, ARTL, ENDPOINTS].concat()).unwrap();
-        let start = BASE.len() / 2;
-        for cut in start + PAYLOAD_ENTRY_HEADER_SIZE..start + ARTL.len() / 2 {
-            assert!(crate::discovery::messages::parse_payload(&bytes[..cut]).is_err());
-        }
-        bytes[start + 7] = 23;
-        assert!(crate::discovery::messages::parse_payload(&bytes).is_err());
-        bytes[start..start + 8].copy_from_slice(b"new!\0\0\0\x18");
-        let decoded = crate::discovery::messages::parse_payload(&bytes).unwrap();
-        assert_eq!(
-            decoded.encode().unwrap(),
-            hex::decode([BASE, ENDPOINTS].concat()).unwrap()
-        );
-    }
 
     #[test]
     fn wide_boundary_all_clock_fields_preserve_direct_encoding_validation() {
@@ -673,7 +598,7 @@ mod tests {
     }
 
     #[test]
-    fn packet_compatibility_preserves_bounded_extensions_and_trailing_fragments() {
+    fn packet_compatibility_preserves_bounded_extensions_but_rejects_trailing_fragments() {
         let node = NodeId::from_array([7; 8]);
         let mut payload = Payload::from(NodeState {
             node_id: node,
@@ -684,7 +609,6 @@ mod tests {
                 time_origin: Duration::microseconds(123),
             },
             start_stop_state: StartStopState::default(),
-            arrangement_timeline: None,
         });
         payload.entries.extend([
             PayloadEntry::HostTime(HostTime::new(Duration::microseconds(123))),
@@ -706,13 +630,19 @@ mod tests {
         ] {
             let mut extension = PayloadEntryHeader { key, size }.encode().unwrap();
             extension.resize(extension.len() + size as usize, 0);
-            for trailing in 0..PAYLOAD_ENTRY_HEADER_SIZE {
-                let mut bytes = extension.clone();
-                bytes.extend_from_slice(&canonical);
-                bytes.extend_from_slice(&extension);
-                bytes.resize(bytes.len() + trailing, 0);
-                let decoded = crate::discovery::messages::parse_payload(&bytes).unwrap();
-                assert_eq!(decoded.encode().unwrap(), canonical);
+            let mut bytes = extension.clone();
+            bytes.extend_from_slice(&canonical);
+            bytes.extend_from_slice(&extension);
+            let decoded = crate::discovery::messages::parse_payload(&bytes).unwrap();
+            assert_eq!(decoded.encode().unwrap(), canonical);
+            for _ in 1..PAYLOAD_ENTRY_HEADER_SIZE {
+                bytes.push(0);
+                assert!(matches!(
+                    crate::discovery::messages::parse_payload(&bytes),
+                    Err(crate::link::error::Error::Protocol(
+                        "truncated payload entry header"
+                    ))
+                ));
             }
         }
     }
@@ -927,7 +857,6 @@ mod tests {
                 beats: Beats::new(5.0),
                 timestamp: Duration::microseconds(4_000_000),
             },
-            arrangement_timeline: None,
         };
         let payload = Payload::from(node_state.clone());
         let encoded = payload.encode().unwrap();
@@ -1064,10 +993,14 @@ mod tests {
     }
 
     #[test]
-    fn payload_too_short_for_header_is_ok() {
-        // Data shorter than PAYLOAD_ENTRY_HEADER_SIZE should just return Ok with no entries
+    fn payload_too_short_for_header_is_rejected() {
         let mut decoded_payload = Payload::default();
-        decode(&mut decoded_payload, &[0u8; 3]).unwrap();
+        assert!(matches!(
+            decode(&mut decoded_payload, &[0u8; 3]),
+            Err(crate::link::error::Error::Protocol(
+                "truncated payload entry header"
+            ))
+        ));
         assert!(decoded_payload.entries.is_empty());
     }
 

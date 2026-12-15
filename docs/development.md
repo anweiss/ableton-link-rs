@@ -6,16 +6,15 @@ Repository paths and shell commands below are relative to the repository root.
 
 ## Features
 
-* **Link Protocol Support**: Tempo, timeline, start/stop and optional arrangement synchronization
-* **`no_std` Support**: Core types (`Beats`, `Tempo`, `Timeline`, `GhostXForm`, `StartStopState`, `ArrangementTimeline`, `NodeId`, phase math) work in `no_std` environments with `alloc`
+* **Link Classic**: Synchronizes tempo, beat and phase, with optional start/stop sync. Arrangement sync is not supported; see the [README](../README.md#architecture-at-a-glance) for mixed-peer limits
+* **`no_std` Support**: Core types (`Beats`, `Tempo`, `Timeline`, `GhostXForm`, `StartStopState`, `NodeId`, phase math) work in `no_std` environments with `alloc`
 * **Async/Await**: Built on Tokio for efficient asynchronous network operations
 * **Cross-Platform**: Works on macOS, Linux, and Windows with platform-specific optimizations
 * **Platform-Specific Timing**: High-resolution clocks using `mach_absolute_time` (macOS), `clock_gettime` (Linux), and `QueryPerformanceCounter` (Windows)
 * **Session Management**: Automatic peer discovery, session state synchronization, and callbacks for tempo and peer audio-endpoint changes
-* **Start/Stop Sync**: Synchronization of play/stop states across devices
 * **Memory Safe**: Uses Rust's ownership system for safe concurrent networking. The package sets `unsafe_code = "deny"` in `[lints.rust]`, covering examples and tests as well as the library. Unix indexed multicast egress uses safe `rustix` APIs; Windows example console mode uses the dev-only `crossterm` wrapper. Darwin memberships use libc 0.2.191's native RFC 3678 types/constants instead of a repository-maintained ABI layout. Remaining narrowly scoped exceptions cover unicast egress options, Darwin indexed memberships, Unix topology descriptor registration and Windows topology notifications; this is not yet an entirely safe-Rust codebase
 * **Ingress-Aware Discovery**: On Linux, macOS and Windows, managed discovery receives the OS interface index with each datagram and selects that interface's registered response socket, not a source-address prefix match. Raw topology notifications invalidate older leases even when the final interface snapshot is unchanged. Address-keyed groups retain duplicate-address adapters; memberships and egress select the interface by index. Optional `std` dependencies include `socket-pktinfo`, Unix `nix`, and Windows SDK bindings. See [discovery interface behavior and evidence](discovery-ingress.md) for platform fixtures and remaining limits
-* **LinkAudio (optional)**: Stream PCM audio between Link peers, aligned to the shared beat grid, behind the optional `audio` feature — a fully safe-Rust port of the upstream LinkAudio subsystem
+* **LinkAudio (optional)**: Stream PCM audio between Link peers, aligned to the shared beat grid. The `audio` feature implements this streaming path in safe Rust
 
 ## Architecture
 
@@ -33,7 +32,7 @@ ableton-link-rs
 │   ├── tempo.rs             # Tempo type (no_std)
 │   ├── timeline.rs          # Timeline mapping (no_std)
 │   ├── ghostxform.rs        # Ghost time transform (no_std)
-│   ├── state.rs             # Transport, arrangement and client state (no_std)
+│   ├── state.rs             # StartStopState, ClientState (no_std)
 │   ├── node.rs              # NodeId (no_std), NodeState (std)
 │   ├── encoding.rs          # Shared PayloadEntryHeader (no_std)
 │   ├── phase.rs             # Phase calculations (no_std)
@@ -76,7 +75,7 @@ ableton-link-rs
 
 | Feature | Default | Description |
 |---------|---------|-------------|
-| `std` | ✅ | Full functionality including networking, async, and peer discovery |
+| `std` | ✅ | Networking, peer discovery, and the async Link API |
 | `audio` | ❌ | LinkAudio: publish and receive PCM audio channels over the Link session. Implies `std`. |
 
 Without `std`, core timing types, math and wire encoding are available (requires `alloc`).
@@ -90,7 +89,7 @@ Without `std`, core timing types, math and wire encoding are available (requires
 | macOS | 10.15+ |
 | Linux | glibc 2.28+; `libasound2-dev` for repository tests and examples that build Rodio |
 | Windows | Windows 10+ |
-| ESP32 | ESP-IDF v5.3+, espup toolchain |
+| ESP32 timing core (`no_std`) | espup toolchain; the networked example is not supported |
 
 Rodio is a development dependency for the RustHut and LinkAudio examples and
 their shared playback helpers. Normal library builds, including those with the
@@ -163,37 +162,3 @@ node --test .github/scripts/test-upstream-automation.cjs
 For agentic workflow source changes, use the pinned compiler and
 [lock-file verification procedure](upstream-automation.md); never edit generated
 locks by hand.
-
-## Arrangement wire reference
-
-The fixed Rust fixture was produced by compiling
-[`arrangement_wire.cpp`](../tests/fixtures/arrangement_wire.cpp) against the
-upstream `ArrangementTimeline`, `NodeState` and `PeerState` encoders at
-Ableton/link `84320bd63bfac831af4062247c841838cb8f2b16`. The legacy probe
-uses `5907ce3d5bb3c113456dbfc6757bdb547ab6a780`, the parent of the first
-arrangement commit. Run from the repository root with a recursive upstream
-checkout that has both revisions and a C++17 compiler:
-
-```bash
-mkdir -p target/arrangement-probe/modern target/arrangement-probe/legacy
-git -C vendor/ableton-link archive 84320bd include | tar -xf - -C target/arrangement-probe/modern
-git -C vendor/ableton-link archive 5907ce3 include | tar -xf - -C target/arrangement-probe/legacy
-asio=vendor/ableton-link/modules/asio-standalone/asio/include
-clang++ -std=c++17 -DASIO_STANDALONE -Wno-multichar -I"$asio" \
-  -Itarget/arrangement-probe/modern/include tests/fixtures/arrangement_wire.cpp \
-  -o target/arrangement-probe/modern/probe
-clang++ -std=c++17 -DASIO_STANDALONE -DLEGACY -Wno-multichar -I"$asio" \
-  -Itarget/arrangement-probe/legacy/include tests/fixtures/arrangement_wire.cpp \
-  -o target/arrangement-probe/legacy/probe
-target/arrangement-probe/modern/probe
-target/arrangement-probe/modern/probe | tail -1 | target/arrangement-probe/legacy/probe
-```
-
-For origin −1.25 beats, launch 2.5 beats and ghost timestamp −42 µs, the probe
-prints `6172746c00000018ffffffffffeced3000000000002625a0ffffffffffffffd6`.
-The 32-byte entry starts at offset 73 of the 133-byte peer payload, after
-`tmln`, `sess`, and `stst`, and before `mep4` and `aep4`. The two encoders
-produce the same 101-byte payload without an arrangement. The legacy decoder
-skips the new entry and preserves both endpoints; the modern decoder reads the
-legacy payload without inventing an arrangement. Both complete expected
-payloads are asserted by `arrangement_wire_matches_upstream_peer_payloads`.

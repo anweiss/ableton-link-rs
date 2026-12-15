@@ -10,7 +10,7 @@ Repository paths and shell commands below are relative to the repository root.
 `BasicLink` methods remain available through `Deref`, but a helper taking
 `&mut BasicLink` cannot accept a mutable `LinkAudio` through deref coercion.
 Change that helper to accept `&mut LinkAudio`, or call its explicitly forwarded
-methods for enable/disable, callback registration, start/stop and arrangement sync, and app
+methods for enable/disable, callback registration, start/stop sync and app
 session-state commits. Do not bypass these methods to mutate the wrapped link.
 
 `enable_link_audio(true)` records a sharing request, not permission to share while
@@ -31,16 +31,6 @@ argument as well as returning `Result<(), CommitError>`. Supply the session
 that belongs to the provided timeline and clock mapping, and handle rejection.
 `PeerStateChange` also adds `AudioEndpoint(peer_id, endpoint)`; update exhaustive
 matches to handle the notification or explicitly ignore it when unused.
-
-Arrangement sync adds `arrangement_timeline` to `NodeState`, controller
-`SessionState`, `ClientState`, and `RtClientState`. For classic-only struct
-literals, set it to `None`. When forwarding accepted client snapshots, keep
-the arrangement stamp paired with its timeline; app/audio capture resolves
-stale origins without reintroducing a local-modification grace period.
-`PeerStateChange::SessionArrangement` carries the arrangement and transport
-from one advertisement; the existing `SessionStartStopState` variant still
-carries classic-only updates. Code matching on `PayloadEntry`, `PeerStateChange`,
-or `CommitError` exhaustively must account for the new variants.
 
 ## Managed discovery overview
 
@@ -128,10 +118,15 @@ or mislabel an existing supported entry. There is no wire-version change.
 Fully present unknown entries still skip by their declared size, including
 zero-length entries. Bounded unsupported `aep6` entries still skip even with an
 unexpected size (with a warning); they are not decoded as IPv4 endpoints.
-Trailing fragments shorter than the eight-byte entry header are still ignored.
+Trailing fragments of one to seven bytes now fail with
+`truncated payload entry header`. An empty payload is still valid.
 Regression coverage checks all eight supported entry types, bounded extensions
-around a canonical payload, and every trailing-fragment length from zero to
-seven bytes.
+around a canonical payload, and every partial-header length.
+
+LinkAudio likewise rejects partial headers, recognized entries with trailing
+body data, and counted lists missing declared elements. Handlers drop malformed
+payloads before updating channel state or replying. Fully framed unknown
+extensions still skip, and outgoing layouts are unchanged.
 
 Stock discovery, measurement and PING receive paths discard a payload that
 fails parsing. Direct callers of `payload::decode(&mut payload, bytes)` must
@@ -140,9 +135,13 @@ can already have been appended. `parse_payload` returns no partial payload.
 
 ## Breaking managed-event and measurement identity changes
 
-- `PeerStateMessageType` literals add `expires_at` and `observation`. Standalone
-  callers use `None` for both. Managed forwarders must preserve the original deadline,
-  opaque `Arc<PeerObservation>` and advertised `ttl`; never regenerate any of them.
+- `PeerStateMessageType` literals add `expires_at` and `observation`. Forwarders
+  must preserve the original deadline, `Arc<PeerObservation>` and advertised
+  `ttl`; standalone decoding also attaches the original receive time and
+  distinguishes IPv6-only audio announcements from withdrawals. Custom receivers
+  can set `observation` to `Some(Arc::new(PeerObservation::standalone(received_at)))`
+  using the timestamp captured on receipt, before queuing. `expires_at: None`
+  uses the TTL at observer ingestion rather than an original receive deadline.
   A true zero TTL withdraws existing state. Managed BYEBYE is normalized to this
   zero-TTL peer-state event; standalone `receive_bye_bye` still emits `OnEvent::Byebye`.
 - `PeerEvent::Observed(PeerStateMessageType)` carries positive gateway announcements
@@ -277,6 +276,14 @@ Received start/stop updates use that same cooperative commit boundary: no timing
 client state changes before every publication guard is acquired, and the ordered
 receive batch remains epoch-cancellable while waiting. An intervening join cannot
 cause a responder to publish a new identity with an old session's clock snapshot.
+Replacing an incarnation without changing its wire ID invalidates cached
+transport but retains peer membership and audio endpoints. Queued transport
+retains its original receive time through publication; a fresh advertisement
+can restore the same state without a peer-side toggle. The controller checks
+session, timeline and transport ordering, not whether the sending peer is still
+in the cache when a received command is applied. Forward the observation from
+`receive_peer_state` intact. After replacement, announcements without receive
+provenance (including `SawPeer`) cannot repopulate the transport cache.
 
 Local commit ordering is checked before any authoritative state changes.
 `timeline::update_session_timeline_from_client` returns `Result<Timeline, CommitError>`;

@@ -4,9 +4,8 @@
 
 A native Rust implementation of [Ableton Link](https://ableton.github.io/link):
 synchronize tempo, beat and phase between applications on a local network.
-Supports macOS, Linux and Windows, with start/stop,
-[arrangement synchronization](docs/api.md#arrangement-synchronization), and
-optional LinkAudio PCM streaming. Core timing types support `no_std` with `alloc`.
+Supports macOS, Linux and Windows, start/stop synchronization, and optional
+LinkAudio PCM streaming. Core timing types also support `no_std` with `alloc`.
 
 ## Quick start
 
@@ -69,7 +68,7 @@ flowchart LR
     app --> link
     app -.-> audio
     audio -.->|wraps| link
-    link <-->|tempo, phase, transport and arrangement| peers
+    link <-->|tempo, beat, phase and start/stop| peers
     audio <-->|separate PCM transport| peers
 ```
 
@@ -77,6 +76,9 @@ Link Classic synchronizes musical timing; optional LinkAudio adds audio sharing
 between audio-enabled peers. Core timing types can also be used without either
 network path. See the [component and network diagrams](docs/architecture.md)
 for feature boundaries, discovery and audio flow.
+
+Arrangement sync is not supported. An upstream peer with arrangement sync
+enabled does not follow Classic-only start/stop commands.
 
 ## Examples
 
@@ -96,12 +98,15 @@ buffering with startup/recovery prefill and smoothed discontinuities.
 
 - [Documentation index](docs/README.md): topic map for users, contributors and agents
 - [API guide](docs/api.md): session state, audio, encoding, clocks and thread priority
-- [Migration and managed-state contracts](docs/migration.md): source changes and concurrency invariants
+- [Migration and managed-state contracts](docs/migration.md): source changes, custom peer observations and concurrency invariants
 - [Discovery behavior and evidence](docs/discovery-ingress.md): interface routing and remaining limits
 - [Execution and shutdown](docs/execution-lifecycle.md): runtime ownership and callback lifecycle
 - [Development](docs/development.md): architecture, build requirements and validation commands
 - [Upstream automation](docs/upstream-automation.md): porting, review gates and release setup
 - [Changelog](CHANGELOG.md)
+
+Custom packet producers should follow the [payload validation rules](docs/migration.md#stricter-packet-validation);
+malformed Link and LinkAudio payloads are dropped without changing the wire format.
 
 The port aims to interoperate with the official C++ Link library. Platform
 evidence and unresolved guarantees are documented above; local NIC capture is
