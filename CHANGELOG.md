@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.4.1](https://github.com/anweiss/ableton-link-rs/compare/v0.4.0...v0.4.1) (2026-12-15)
+
+
+### Bug Fixes
+
+* **deps:** keep rodio out of library consumers ([#217](https://github.com/anweiss/ableton-link-rs/issues/217)) ([71b6962](https://github.com/anweiss/ableton-link-rs/commit/71b6962dc1ace0801319c39467cee350eeed608b))
+* **deps:** replace yanked lockfile entries ([#236](https://github.com/anweiss/ableton-link-rs/issues/236)) ([10f9425](https://github.com/anweiss/ableton-link-rs/commit/10f942599c65232814c6033b9fa9b22b82de2703))
+* **deps:** restore ESP32 timing-core builds ([#219](https://github.com/anweiss/ableton-link-rs/issues/219)) ([34a60e6](https://github.com/anweiss/ableton-link-rs/commit/34a60e6c0dc6443d846f78f69a8ee8607b7d13a9))
+* keep measurement receivers alive after transient errors ([#234](https://github.com/anweiss/ableton-link-rs/issues/234)) ([504516d](https://github.com/anweiss/ableton-link-rs/commit/504516ddf12150dcc6ef87e1163ada0a4429cf35)), closes [#229](https://github.com/anweiss/ableton-link-rs/issues/229)
+* preserve Classic transport and harden discovery ([#235](https://github.com/anweiss/ableton-link-rs/issues/235)) ([20b14ee](https://github.com/anweiss/ableton-link-rs/commit/20b14ee76230a0d6e9cf96a3f082e329253babad)), closes [#230](https://github.com/anweiss/ableton-link-rs/issues/230) [#231](https://github.com/anweiss/ableton-link-rs/issues/231)
+* restore the required Cargo audit ([#225](https://github.com/anweiss/ableton-link-rs/issues/225)) ([7563953](https://github.com/anweiss/ableton-link-rs/commit/7563953371c9732f5e492556a7b43d95affb458d))
+
+
+### Documentation
+
+* add architecture and network diagrams ([#207](https://github.com/anweiss/ableton-link-rs/issues/207)) ([0c99c98](https://github.com/anweiss/ableton-link-rs/commit/0c99c98547cd12aa0335b2211bcef7cb478e1501))
+
+
+### CI/CD
+
+* apply the same wire-proof rule when selecting upstream ports ([#226](https://github.com/anweiss/ableton-link-rs/issues/226)) ([c8b3201](https://github.com/anweiss/ableton-link-rs/commit/c8b32017c1d6d3c9729e9231465b3f1a8846ba82))
+* **deps:** Bump actions/create-github-app-token from 3.3.0 to 3.4.0 ([#216](https://github.com/anweiss/ableton-link-rs/issues/216)) ([60b95de](https://github.com/anweiss/ableton-link-rs/commit/60b95de3ea78bd33a1768d67a9e64d5819f058f3))
+
 ## [0.4.0](https://github.com/anweiss/ableton-link-rs/compare/v0.3.0...v0.4.0) (2026-11-10)
 
 ### Highlights
