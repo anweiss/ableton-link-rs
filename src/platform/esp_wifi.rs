@@ -31,6 +31,17 @@ impl Station {
     pub(crate) async fn retired(&self) {
         self.lifetime.changed(0).await;
     }
+
+    pub(crate) fn send_if_current<T>(&self, send: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+        // Keep this Station borrowed through the syscall. ACTIVE cannot
+        // accept a replacement while a sender still owns the old Station.
+        self.lifetime.with_send(send).unwrap_or_else(|| {
+            Err(io::Error::new(
+                io::ErrorKind::NotConnected,
+                "Wi-Fi station retired",
+            ))
+        })
+    }
 }
 
 /// A registration for one IPv4 lifetime of the default ESP-IDF Wi-Fi station.
@@ -179,6 +190,10 @@ impl Topology {
     pub(crate) async fn changed(&self, epoch: u64) -> io::Result<()> {
         self.0.lifetime.changed(epoch).await;
         Ok(())
+    }
+
+    pub(crate) fn send_if_current<T>(&self, send: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+        self.0.send_if_current(send)
     }
 }
 

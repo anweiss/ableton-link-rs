@@ -74,6 +74,11 @@ IPv4 wildcard. The gateway binds it to the station device, discards pending
 datagrams from before binding, and stops listening on retirement. See the
 [ESP32 example](../examples/esp32/README.md) for SDK settings and the reconnect loop.
 
+Retirement closes send admission without blocking the network task. An already
+admitted send may finish; it retains the old station registration through the
+socket call, so a replacement cannot attach until that call has returned.
+This does not recall a datagram already handed to lwIP.
+
 ## SessionState
 
 Represents the current state of the Link session:

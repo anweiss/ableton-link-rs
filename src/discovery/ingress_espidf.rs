@@ -133,10 +133,11 @@ pub(super) fn send_byebye(message: &[u8], destination: SocketAddrV4) -> io::Resu
     socket.set_multicast_ttl_v4(2)?;
     socket.set_nonblocking(true)?;
     socket.bind(&SocketAddrV4::new(station.interface.addr, 0).into())?;
-    if station.is_current() {
-        socket.send_to(message, &destination.into())?;
+    match station.send_if_current(|| socket.send_to(message, &destination.into())) {
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotConnected => Ok(()),
+        Err(error) => Err(error),
     }
-    Ok(())
 }
 
 // ESP-IDF's lwIP takes a native ifreq here, not the Linux interface-name

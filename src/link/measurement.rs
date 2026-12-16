@@ -309,12 +309,14 @@ impl MeasurementService {
         station: Arc<crate::platform::esp_wifi::Station>,
     ) {
         let retiring = station.clone();
+        let sending = station.clone();
         self.track_listener(tokio::spawn(listen_scoped_measurements(
             socket,
             self.ping_responder.clone(),
             self.pong_dispatch.clone(),
             move || station.is_current(),
             async move { retiring.retired().await },
+            move |socket, message, to| sending.send_if_current(|| socket.try_send_to(message, to)),
         )));
     }
 
@@ -340,6 +342,7 @@ async fn listen_scoped_measurements(
     pong_dispatch: PongDispatch,
     is_current: impl Fn() -> bool,
     retired: impl std::future::Future<Output = ()>,
+    send: impl Fn(&UdpSocket, &[u8], SocketAddr) -> io::Result<usize>,
 ) {
     let receive = async {
         while is_current() {
@@ -361,8 +364,9 @@ async fn listen_scoped_measurements(
                         if socket.writable().await.is_err() || !is_current() {
                             return;
                         }
-                        match socket.try_send_to(&message, src) {
+                        match send(&socket, &message, src) {
                             Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
+                            Err(error) if error.kind() == io::ErrorKind::NotConnected => return,
                             Err(error) => {
                                 debug!("failed to send station PONG to {}: {}", src, error)
                             }
@@ -1831,6 +1835,7 @@ mod tests {
             async move {
                 let _ = retired.wait_for(|retired| *retired).await;
             },
+            UdpSocket::try_send_to,
         ));
 
         let ping = encode_message(PING, &Payload::default()).unwrap();

@@ -2253,7 +2253,18 @@ async fn send_registered(
                 )));
             }
             // No await between checking the registration and the actual syscall.
-            Some(entry.socket.try_send_to(message, to.into()))
+            let send = || entry.socket.try_send_to(message, to.into());
+            #[cfg(target_os = "espidf")]
+            let result = match &entry.topology {
+                Some(topology) => topology.send_if_current(send),
+                None => Err(std::io::Error::new(
+                    std::io::ErrorKind::NotConnected,
+                    "ingress socket has no station registration",
+                )),
+            };
+            #[cfg(not(target_os = "espidf"))]
+            let result = send();
+            Some(result)
             }) => result,
         };
         match result {
