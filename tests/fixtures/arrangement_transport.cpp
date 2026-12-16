@@ -53,4 +53,61 @@ TEST_CASE("Retimestamping arrangement alone can shift the local beat anchor", "[
   CHECK(!(origin(original, driftingClock) == origin(newerTimestamp, driftingClock)));
 }
 
+TEST_CASE("Retagging a Classic stop or retimestamping an arrangement play changes transport",
+          "[rust-port-probe]")
+{
+  const auto arrangementPlay = StartStopState{true, Beats{2.}, microseconds{1000000}};
+  const auto arrangement = ArrangementTimeline{
+    Beats{2.}, Beats{2.}, arrangementPlay.timestamp};
+  const auto classicStop = StartStopState{false, Beats{3.}, microseconds{1500000}};
+  auto taggedStop = arrangement;
+  taggedStop.timestamp = classicStop.timestamp;
+  auto replayedPlay = arrangementPlay;
+  replayedPlay.timestamp = microseconds{2000000};
+  auto replayedArrangement = arrangement;
+  replayedArrangement.timestamp = replayedPlay.timestamp;
+
+  for (const bool classicFirst : {true, false})
+  {
+    for (const bool arrangementEnabled : {true, false})
+    {
+      for (const bool retagStop : {true, false})
+      {
+        CAPTURE(classicFirst, arrangementEnabled, retagStop);
+        ObservableController observer(
+          Tempo{120.}, [](std::size_t) {}, [](Tempo) {}, [](bool) {}, MockClock{});
+        observer.enableStartStopSync(true);
+        observer.enableArrangementSync(arrangementEnabled);
+        const auto session = observer.sessionId();
+        if (classicFirst)
+        {
+          observer.handleStartStopStateFromSession(session, classicStop, std::nullopt);
+        }
+        observer.handleStartStopStateFromSession(session, arrangementPlay, arrangement);
+        if (!classicFirst)
+        {
+          observer.handleStartStopStateFromSession(session, classicStop, std::nullopt);
+        }
+        REQUIRE(observer.sessionState().startStopState == classicStop);
+        REQUIRE(observer.clientState().startStopState.isPlaying
+                == (arrangementEnabled && !classicFirst));
+
+        if (retagStop)
+        {
+          observer.handleStartStopStateFromSession(session, classicStop, taggedStop);
+          CHECK(observer.sessionState().startStopState == classicStop);
+          CHECK_FALSE(observer.clientState().startStopState.isPlaying);
+        }
+        else
+        {
+          observer.handleStartStopStateFromSession(
+            session, replayedPlay, replayedArrangement);
+          CHECK(observer.sessionState().startStopState == replayedPlay);
+          CHECK(observer.clientState().startStopState.isPlaying);
+        }
+      }
+    }
+  }
+}
+
 } // namespace ableton::link
