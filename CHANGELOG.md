@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.4.2](https://github.com/anweiss/ableton-link-rs/compare/v0.4.1...v0.4.2) (2026-12-16)
+
+
+### Bug Fixes
+
+* restore the ESP32 Wi-Fi example build and discovery ([bf9d18e](https://github.com/anweiss/ableton-link-rs/commit/bf9d18e2bbd2338451a1d1d8528da1a7718aeeca))
+
+
+### Documentation
+
+* define discovery ingress support boundaries ([#237](https://github.com/anweiss/ableton-link-rs/issues/237)) ([06b4383](https://github.com/anweiss/ableton-link-rs/commit/06b438343dc5fa3a55fa95e9e13d20990522d007))
+
+
+### Tests
+
+* reproduce stock arrangement transport disagreement ([#238](https://github.com/anweiss/ableton-link-rs/issues/238)) ([76af485](https://github.com/anweiss/ableton-link-rs/commit/76af4856cd2216583c5bf67321e4f7044f0f83ff))
+* verify stock arrangement relay tradeoffs ([#248](https://github.com/anweiss/ableton-link-rs/issues/248)) ([bbf09d6](https://github.com/anweiss/ableton-link-rs/commit/bbf09d6530d981621931885b0223603c9ea610ae))
+
+
+### CI/CD
+
+* **deps:** bump dtolnay/rust-toolchain from 683b588c487a69d01f6c6ddf40f036ff682cc2c8 to d915a31d3cb64096b97269d1c7dd6373c82e7d31 ([#242](https://github.com/anweiss/ableton-link-rs/issues/242)) ([8ce4d17](https://github.com/anweiss/ableton-link-rs/commit/8ce4d17f0e01b4704b2fe761ae7a28fde7067d9e))
+* **deps:** bump googleapis/release-please-action from 5.0.0 to 5.0.3 ([#241](https://github.com/anweiss/ableton-link-rs/issues/241)) ([89a95a7](https://github.com/anweiss/ableton-link-rs/commit/89a95a7fce7cbcd2f3b55ad6b7696683efa19784))
+
 ## [0.4.1](https://github.com/anweiss/ableton-link-rs/compare/v0.4.0...v0.4.1) (2026-12-15)
 
 
