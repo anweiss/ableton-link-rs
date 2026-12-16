@@ -10,7 +10,10 @@ use esp_idf_svc::sys;
 use socket2::{Domain, Socket, Type};
 use tokio::net::UdpSocket;
 
-use crate::platform::{esp_wifi::current_interface, network::Ipv4Interface};
+use crate::platform::{
+    esp_wifi::{active_station, current_interface},
+    network::Ipv4Interface,
+};
 
 use super::{MULTICAST_ADDR, MULTICAST_IP_ANY};
 
@@ -87,6 +90,23 @@ impl PacketSocket {
             },
         ))
     }
+}
+
+pub(super) fn send_byebye(message: &[u8], destination: SocketAddrV4) -> io::Result<()> {
+    let station = active_station()?;
+    if !station.is_current() {
+        return Ok(());
+    }
+
+    let socket = Socket::new(Domain::IPV4, Type::DGRAM, None)?;
+    bind_device(&socket, &station.interface.name)?;
+    socket.set_multicast_ttl_v4(2)?;
+    socket.set_nonblocking(true)?;
+    socket.bind(&SocketAddrV4::new(station.interface.addr, 0).into())?;
+    if station.is_current() {
+        socket.send_to(message, &destination.into())?;
+    }
+    Ok(())
 }
 
 // ESP-IDF's lwIP takes a native ifreq here, not the Linux interface-name

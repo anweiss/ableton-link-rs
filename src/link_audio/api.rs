@@ -13,7 +13,6 @@ use std::{
     time::Duration as StdDuration,
 };
 
-#[cfg(not(target_os = "espidf"))]
 use local_ip_address::list_afinet_netifas;
 
 use crate::link::{beats::Beats, BasicLink, SessionState};
@@ -540,7 +539,6 @@ impl SinkBufferHandle<'_> {
     }
 }
 
-#[cfg(not(target_os = "espidf"))]
 fn local_ipv4() -> std::io::Result<Ipv4Addr> {
     list_afinet_netifas()
         .map_err(|e| std::io::Error::other(format!("failed to enumerate network interfaces: {e}")))?
@@ -553,22 +551,6 @@ fn local_ipv4() -> std::io::Result<Ipv4Addr> {
             std::io::Error::new(
                 std::io::ErrorKind::AddrNotAvailable,
                 "no non-loopback IPv4 interface found",
-            )
-        })
-}
-
-#[cfg(target_os = "espidf")]
-fn local_ipv4() -> std::io::Result<Ipv4Addr> {
-    crate::platform::network::scan_network_interfaces_blocking()
-        .into_iter()
-        .find_map(|ip| match ip {
-            IpAddr::V4(addr) => Some(addr),
-            IpAddr::V6(_) => None,
-        })
-        .ok_or_else(|| {
-            std::io::Error::new(
-                std::io::ErrorKind::AddrNotAvailable,
-                "no active Wi-Fi station address",
             )
         })
 }

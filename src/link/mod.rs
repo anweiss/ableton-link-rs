@@ -614,7 +614,7 @@ impl SessionState {
         self.state.timeline
     }
 
-    #[cfg(feature = "audio")]
+    #[cfg(all(feature = "audio", not(target_os = "espidf")))]
     pub(crate) fn timeline_session_id(&self) -> sessions::SessionId {
         self.state.timeline_session_id
     }

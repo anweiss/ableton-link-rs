@@ -45,7 +45,8 @@ The socket remains owned during each synchronous call and each argument points
 to an initialized, correctly sized integer. Packet decoding does not use local
 unsafe code. Other hosted targets return `Unsupported` when constructing managed
 discovery rather than silently reverting to prefix routing; their `no_std` core
-is unaffected. ESP-IDF networking is not validated or supported by this path.
+is unaffected. The [ESP32 example](../examples/esp32/README.md) uses a separate
+station-bound IPv4 path, not the desktop packet-metadata path described here.
 
 The Windows setter uses target-gated `windows-sys` 0.61.2 bindings (already
 transitive through socket-pktinfo); the older winapi bindings do not expose

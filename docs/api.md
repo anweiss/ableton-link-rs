@@ -23,7 +23,8 @@ composition helpers remain available without `std`.
 
 ## LinkAudio Usage
 
-Audio sharing is opt-in via the `audio` feature, which implies `std`:
+Audio sharing is opt-in via the `audio` feature, which implies `std`.
+LinkAudio is not available on ESP-IDF.
 
 <!-- x-release-please-start-version -->
 ```toml
@@ -60,6 +61,13 @@ link.set_audio_endpoint_callback(|peer_id, endpoint| { /* ... */ });
 let state = link.capture_app_session_state();
 link.commit_app_session_state(state).await?;
 ```
+
+On ESP-IDF with `std`, mount `eventfd` before creating Link and attach
+`platform::esp_wifi::WifiStation` to the default station after it receives an
+IPv4 address. Keep the station guard and netif alive until Link is dropped.
+If `WifiStation::is_current()` becomes false, drop Link and the old guard
+before attaching again. See the [ESP32 example](../examples/esp32/README.md)
+for SDK settings and the reconnect loop.
 
 ## SessionState
 

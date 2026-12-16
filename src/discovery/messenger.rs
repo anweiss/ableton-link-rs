@@ -2660,21 +2660,6 @@ pub fn send_byebye(node_state: NodeId) {
 pub(crate) fn send_byebye_to(node_state: NodeId, destination: SocketAddrV4) {
     info!("sending bye bye");
 
-    let socket = match new_std_udp_reuseport(MULTICAST_IP_ANY.into()) {
-        Ok(s) => s,
-        Err(e) => {
-            warn!("Failed to create socket for BYEBYE: {}", e);
-            return;
-        }
-    };
-    if let Err(error) = socket
-        .set_broadcast(true)
-        .and_then(|()| socket.set_multicast_ttl_v4(2))
-    {
-        warn!("Failed to configure BYEBYE socket: {}", error);
-        return;
-    }
-
     let message = match encode_message(node_state, 0, BYEBYE, &Payload::default(), 0) {
         Ok(m) => m,
         Err(e) => {
@@ -2683,7 +2668,16 @@ pub(crate) fn send_byebye_to(node_state: NodeId, destination: SocketAddrV4) {
         }
     };
 
-    if let Err(e) = socket.send_to(&message, destination) {
+    #[cfg(target_os = "espidf")]
+    let result = super::ingress::send_byebye(&message, destination);
+    #[cfg(not(target_os = "espidf"))]
+    let result = (|| {
+        let socket = new_std_udp_reuseport(MULTICAST_IP_ANY.into())?;
+        socket.set_broadcast(true)?;
+        socket.set_multicast_ttl_v4(2)?;
+        socket.send_to(&message, destination).map(|_| ())
+    })();
+    if let Err(e) = result {
         warn!("Failed to send BYEBYE: {}", e);
     }
 }

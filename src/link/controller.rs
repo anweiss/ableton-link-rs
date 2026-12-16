@@ -523,7 +523,7 @@ impl Controller {
         self.tempo_notifications.dispatch(true);
     }
 
-    #[cfg(feature = "audio")]
+    #[cfg(all(feature = "audio", not(target_os = "espidf")))]
     pub(crate) fn spawn_on_io<F>(&self, future: F) -> tokio::task::JoinHandle<F::Output>
     where
         F: std::future::Future + Send + 'static,

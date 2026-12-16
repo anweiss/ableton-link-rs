@@ -223,4 +223,4 @@ jobs:
         with:
           toolchain: stable
       - name: Resolve ESP32 example dependencies
-        run: cargo metadata --locked --format-version 1 --manifest-path examples/esp32/Cargo.toml --filter-platform xtensa-esp32-espidf > /dev/null
+        run: cargo metadata --format-version 1 --manifest-path examples/esp32/Cargo.toml --filter-platform xtensa-esp32-espidf > /dev/null

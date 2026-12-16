@@ -1,8 +1,8 @@
 # Ableton Link — ESP32 Example
 
 The standalone firmware targets the original Xtensa ESP32, using ESP-IDF 5.3
-and the board's default IPv4 Wi-Fi station. LinkAudio and multi-interface ESP-IDF
-configurations are not covered by this example. The hosted check verifies the
+and the board's default IPv4 Wi-Fi station. The `audio` feature and multi-interface
+discovery are not supported on ESP-IDF. The hosted check verifies the
 project structure and dependency resolution, not the firmware or Wi-Fi.
 
 The timing-only core does build without `std`. From the repository root with
@@ -54,11 +54,14 @@ const WIFI_PASS: &str = "your-password";
 
 ```bash
 cd examples/esp32
-cargo build --locked
+cargo build
 ```
 
 The first build downloads and compiles ESP-IDF — this can take 10-20 minutes.
 Subsequent builds are much faster.
+
+Cargo generates a local lockfile. It is not checked in because updating the
+library's version would also require updating the example's path dependency.
 
 Keep the example and library on the same `esp-idf-svc` version series. The
 example imports its HAL and system bindings through that crate, so Cargo uses
@@ -69,9 +72,10 @@ region. The checked-in `sdkconfig.defaults` sets main and pthread stack sizes,
 VFS `select`, IPv4 and reusable UDP sockets. The example
 mounts ESP-IDF `eventfd` before creating Link's Tokio reactor. Its station
 guard invalidates old discovery sockets on Wi-Fi or IP events; the firmware
-drops the old controller and sockets before attaching again. lwIP filters both
-discovery sockets by the station interface; the multicast socket is also bound
-to the Link group. ESP-IDF uses these socket bindings rather than per-packet
+drops the old controller and sockets before attaching again. lwIP restricts
+discovery sockets and shutdown announcements to the station interface; the
+multicast socket is also bound to the Link group. ESP-IDF uses these socket
+bindings rather than per-packet
 destination metadata. The Linux, macOS and Windows packet-metadata paths do not
 change.
 
@@ -89,7 +93,7 @@ espflash flash --partition-table partitions.csv \
 Or uncomment the `runner` line in `.cargo/config.toml` and use:
 
 ```bash
-cargo run --locked
+cargo run
 ```
 
 ## Expected behaviour

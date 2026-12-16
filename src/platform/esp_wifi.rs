@@ -45,6 +45,12 @@ pub(crate) struct Station {
     lifetime: Arc<Lifetime>,
 }
 
+impl Station {
+    pub(crate) fn is_current(&self) -> bool {
+        self.lifetime.is_current()
+    }
+}
+
 /// A registration for one IPv4 lifetime of the default ESP-IDF Wi-Fi station.
 ///
 /// Attach after Wi-Fi has an IPv4 address, before creating `BasicLink`. Keep
@@ -144,7 +150,7 @@ impl<'a> WifiStation<'a> {
 
     /// False once ESP-IDF reports that this station lifetime has ended.
     pub fn is_current(&self) -> bool {
-        self.station.lifetime.is_current()
+        self.station.is_current()
     }
 }
 
@@ -173,10 +179,7 @@ pub(crate) fn active_station() -> io::Result<Arc<Station>> {
 
 pub(crate) fn current_interface() -> io::Result<Option<Ipv4Interface>> {
     let station = active_station()?;
-    Ok(station
-        .lifetime
-        .is_current()
-        .then(|| station.interface.clone()))
+    Ok(station.is_current().then(|| station.interface.clone()))
 }
 
 pub(crate) struct Topology(Arc<Station>);
@@ -187,7 +190,7 @@ impl Topology {
     }
 
     pub(crate) fn check(&self) -> io::Result<u64> {
-        Ok(u64::from(!self.0.lifetime.is_current()))
+        Ok(u64::from(!self.0.is_current()))
     }
 
     pub(crate) async fn changed(&self, epoch: u64) -> io::Result<()> {
