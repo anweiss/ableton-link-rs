@@ -178,8 +178,10 @@ announcements does not reconcile the observers. Separately, moving only the
 arrangement timestamp can move the mapped beat origin when the clock rates
 differ. Matching the wire bytes does not resolve either behavior.
 
-Run this controller-level probe from the Rust repository root. Use one of the
-verified Ableton/link revisions and initialize the Asio revision it pins:
+Run this controller-level probe from the Rust repository root on macOS with
+Apple Clang. The command uses the macOS SDK's `htonll`/`ntohll` definitions;
+it has not been validated on Linux or Windows. Use one of the verified
+Ableton/link revisions and initialize the Asio revision it pins:
 
 ```bash
 link=/path/to/Ableton/link
