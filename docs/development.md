@@ -173,17 +173,26 @@ locks by hand.
 ## Arrangement transport interoperability
 
 The [stock-controller probe](../tests/fixtures/arrangement_transport.cpp)
-reproduces the two blockers in [#214](https://github.com/anweiss/ableton-link-rs/issues/214).
-It passed against Ableton/link `84320bd63bfac831af4062247c841838cb8f2b16` and
-`d24f3ed8c989ebb3620d10d2981ebde2e1169f80`, using Asio
+reproduces the blockers in [#214](https://github.com/anweiss/ableton-link-rs/issues/214).
+The expanded probe passed against Ableton/link `Link-5.0b3`
+(`8f9252413a71008ed3aa3ecb466be2ae492e3352`) and upstream `master` at
+`d24f3ed8c989ebb3620d10d2981ebde2e1169f80`, both using Asio
 `8806a6803cde7054c3049d3666d3ec36786568c5`.
 
 Given a newer Classic stop and an older arrangement-authorized play, an
 arrangement-enabled observer ends stopped if the Classic command arrives first
-but playing if the arrangement command arrives first. Repeating the same valid
-announcements does not reconcile the observers. Separately, moving only the
-arrangement timestamp can move the mapped beat origin when the clock rates
-differ. Matching the wire bytes does not resolve either behavior.
+but playing if the arrangement command arrives first. Repeating the same valid announcements does
+not reconcile the observers. Two relay workarounds converge by changing playback
+semantics:
+
+| Relay workaround | Stock behavior in both arrival orders |
+| --- | --- |
+| Attach an arrangement with the same timestamp as the unchanged Classic stop | Arrangement observers accept the stop they would otherwise ignore. |
+| Replay the arrangement play and its timeline with a newer timestamp than the Classic stop | Classic observers restart, overwriting the later user-issued stop. |
+
+Separately, moving only the arrangement timestamp can move the mapped beat
+origin when the clock rates differ. Matching the wire bytes does not fix the
+transport ordering or anchor mapping.
 
 Run this controller-level probe from the Rust repository root on macOS with
 Apple Clang. The command uses the macOS SDK's `htonll`/`ntohll` definitions;
