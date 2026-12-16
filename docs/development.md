@@ -178,11 +178,13 @@ announcements does not reconcile the observers. Separately, moving only the
 arrangement timestamp can move the mapped beat origin when the clock rates
 differ. Matching the wire bytes does not resolve either behavior.
 
-Run this controller-level probe from the Rust repository root against an
-unmodified upstream checkout (initialize its Asio submodule first):
+Run this controller-level probe from the Rust repository root. Use one of the
+verified Ableton/link revisions and initialize the Asio revision it pins:
 
 ```bash
 link=/path/to/Ableton/link
+git -C "$link" switch --detach d24f3ed8c989ebb3620d10d2981ebde2e1169f80
+git -C "$link" submodule update --init --checkout modules/asio-standalone/asio
 asio="$link/modules/asio-standalone/asio/include"
 mkdir -p target/arrangement-probe
 c++ -std=c++17 -DASIO_STANDALONE -DCATCH_CONFIG_NO_POSIX_SIGNALS \
