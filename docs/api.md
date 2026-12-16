@@ -11,7 +11,7 @@ For embedded or `no_std` environments, disable the default `std` feature to acce
 <!-- x-release-please-start-version -->
 ```toml
 [dependencies]
-ableton-link-rs = { version = "0.4.1", default-features = false }
+ableton-link-rs = { version = "0.4.2", default-features = false }
 ```
 <!-- x-release-please-end -->
 
@@ -29,7 +29,7 @@ LinkAudio is not available on ESP-IDF.
 <!-- x-release-please-start-version -->
 ```toml
 [dependencies]
-ableton-link-rs = { version = "0.4.1", features = ["audio"] }
+ableton-link-rs = { version = "0.4.2", features = ["audio"] }
 ```
 <!-- x-release-please-end -->
 
