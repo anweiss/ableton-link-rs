@@ -79,6 +79,11 @@ TEST_CASE("Retagging a Classic stop or retimestamping an arrangement play change
         observer.enableStartStopSync(true);
         observer.enableArrangementSync(arrangementEnabled);
         const auto session = observer.sessionId();
+        const auto mapToClient = [&](const StartStopState& state) {
+          const auto published = observer.sessionState();
+          return detail::mapStartStopStateFromSessionToClient(
+            state, published.timeline, published.ghostXForm);
+        };
         if (classicFirst)
         {
           observer.handleStartStopStateFromSession(session, classicStop, std::nullopt);
@@ -91,19 +96,22 @@ TEST_CASE("Retagging a Classic stop or retimestamping an arrangement play change
         REQUIRE(observer.sessionState().startStopState == classicStop);
         REQUIRE(observer.clientState().startStopState.isPlaying
                 == (arrangementEnabled && !classicFirst));
+        const auto expectedStop = mapToClient(classicStop);
+        REQUIRE((observer.clientState().startStopState == expectedStop)
+                == !arrangementEnabled);
 
         if (retagStop)
         {
           observer.handleStartStopStateFromSession(session, classicStop, taggedStop);
           CHECK(observer.sessionState().startStopState == classicStop);
-          CHECK_FALSE(observer.clientState().startStopState.isPlaying);
+          CHECK(observer.clientState().startStopState == expectedStop);
         }
         else
         {
           observer.handleStartStopStateFromSession(
             session, replayedPlay, replayedArrangement);
           CHECK(observer.sessionState().startStopState == replayedPlay);
-          CHECK(observer.clientState().startStopState.isPlaying);
+          CHECK(observer.clientState().startStopState == mapToClient(replayedPlay));
         }
       }
     }
