@@ -184,7 +184,7 @@ verified Ableton/link revisions and initialize the Asio revision it pins:
 ```bash
 link=/path/to/Ableton/link
 git -C "$link" switch --detach d24f3ed8c989ebb3620d10d2981ebde2e1169f80
-git -C "$link" submodule update --init --checkout modules/asio-standalone/asio
+git -C "$link" submodule update --init --checkout modules/asio-standalone
 asio="$link/modules/asio-standalone/asio/include"
 mkdir -p target/arrangement-probe
 c++ -std=c++17 -DASIO_STANDALONE -DCATCH_CONFIG_NO_POSIX_SIGNALS \
