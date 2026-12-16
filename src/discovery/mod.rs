@@ -3,7 +3,15 @@
 pub mod gateway;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod ingress;
-#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+#[cfg(target_os = "espidf")]
+#[path = "ingress_espidf.rs"]
+mod ingress;
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "espidf",
+    windows
+)))]
 #[path = "ingress_unsupported.rs"]
 mod ingress;
 pub mod interface_scanner;
@@ -12,6 +20,9 @@ pub mod messages;
 pub mod messenger;
 pub mod multi_interface_messenger;
 pub mod peers;
+#[cfg(target_os = "espidf")]
+use crate::platform::esp_wifi as topology;
+#[cfg(not(target_os = "espidf"))]
 mod topology;
 
 use std::net::{Ipv4Addr, SocketAddrV4};

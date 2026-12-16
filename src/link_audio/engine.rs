@@ -11,11 +11,12 @@
 //! * a process task that encodes and sends committed sink audio,
 //! * a request task that keeps channel requests alive for every source.
 
+use crate::platform::AtomicU64;
 use std::{
     collections::HashMap,
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering},
+        atomic::{AtomicBool, Ordering as AtomicOrdering},
         Arc, Mutex, RwLock,
     },
     time::{Duration as StdDuration, Instant},

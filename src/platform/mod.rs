@@ -3,9 +3,20 @@
 // Now using 100% safe Rust implementations!
 
 pub mod clock;
+#[cfg(target_os = "espidf")]
+pub mod esp_wifi;
 pub(crate) mod io_context;
+#[cfg(target_os = "espidf")]
+#[path = "network_espidf.rs"]
+pub mod network;
+#[cfg(not(target_os = "espidf"))]
 pub mod network;
 pub mod thread;
+
+#[cfg(target_os = "espidf")]
+pub(crate) use portable_atomic::AtomicU64;
+#[cfg(not(target_os = "espidf"))]
+pub(crate) use std::sync::atomic::AtomicU64;
 
 // Re-export the appropriate PlatformClock for the current target
 #[cfg(target_os = "espidf")]

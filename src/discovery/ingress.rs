@@ -3,6 +3,8 @@ use std::{io, net::SocketAddrV4, ops::Deref, sync::Arc};
 use socket_pktinfo::{PktInfo, PktInfoUdpSocket};
 use tokio::{io::Interest, net::UdpSocket};
 
+use crate::platform::network::Ipv4Interface;
+
 /// The Tokio socket and packet-info handle share one kernel receive queue.
 /// All reads go through Tokio's readiness accounting, including disabled drains.
 pub(super) struct PacketSocket {
@@ -86,9 +88,13 @@ impl PacketSocket {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub(super) fn set_membership(socket: &UdpSocket, index: u32, join: bool) -> io::Result<()> {
+pub(super) fn set_membership(
+    socket: &UdpSocket,
+    interface: &Ipv4Interface,
+    join: bool,
+) -> io::Result<()> {
     let socket = socket2::SockRef::from(socket);
-    let interface = socket2::InterfaceIndexOrAddress::Index(index);
+    let interface = socket2::InterfaceIndexOrAddress::Index(interface.index);
     if join {
         socket.join_multicast_v4_n(&super::MULTICAST_ADDR, &interface)
     } else {
@@ -101,14 +107,18 @@ pub(super) fn set_membership(socket: &UdpSocket, index: u32, join: bool) -> io::
 // RFC 3678 MCAST_JOIN/LEAVE_GROUP is required for indexed memberships here.
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
-pub(super) fn set_membership(socket: &UdpSocket, index: u32, join: bool) -> io::Result<()> {
+pub(super) fn set_membership(
+    socket: &UdpSocket,
+    interface: &Ipv4Interface,
+    join: bool,
+) -> io::Result<()> {
     use std::os::fd::AsRawFd;
     let mut address =
         socket2::SockAddr::from(SocketAddrV4::new(super::MULTICAST_ADDR, 0)).as_storage();
     // SAFETY: SockAddr constructed the fully initialized native sockaddr storage;
     // view_as uses that same native type, not a reinterpretation of another ABI.
     let request = libc::group_req {
-        gr_interface: index,
+        gr_interface: interface.index,
         gr_group: unsafe { *address.view_as::<libc::sockaddr_storage>() },
     };
     let option = if join {
@@ -270,15 +280,20 @@ mod tests {
     #[tokio::test]
     async fn darwin_native_indexed_membership_can_join_and_leave() {
         let index = nix::net::if_::if_nametoindex("lo0").unwrap();
+        let interface = Ipv4Interface {
+            addr: Ipv4Addr::LOCALHOST,
+            index,
+            name: "lo0".into(),
+        };
         let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await.unwrap();
-        set_membership(&socket, index, true).unwrap();
+        set_membership(&socket, &interface, true).unwrap();
         assert!(
-            set_membership(&socket, index, true).is_err(),
+            set_membership(&socket, &interface, true).is_err(),
             "the indexed membership must actually have been installed"
         );
-        set_membership(&socket, index, false).unwrap();
+        set_membership(&socket, &interface, false).unwrap();
         assert!(
-            set_membership(&socket, index, false).is_err(),
+            set_membership(&socket, &interface, false).is_err(),
             "the indexed membership must actually have been removed"
         );
     }

@@ -10,10 +10,8 @@
 //! The writer retains a slot, fills it, and releases it to the reader. The
 //! reader retains it, consumes it, and releases it back into the free pool.
 
-use std::sync::{
-    atomic::{AtomicU64, Ordering},
-    Arc,
-};
+use crate::platform::AtomicU64;
+use std::sync::{atomic::Ordering, Arc};
 
 use tokio::sync::mpsc::{
     channel,

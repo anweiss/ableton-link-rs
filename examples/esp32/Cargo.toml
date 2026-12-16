@@ -14,3 +14,9 @@ tokio = { version = "1.53.3", features = ["rt"] }
 
 [build-dependencies]
 embuild = { version = "0.33.7", features = ["espidf"] }
+
+[profile.dev]
+# Unoptimized Rust text does not fit the ESP32 flash-mapped instruction region.
+opt-level = "z"
+lto = "fat"
+codegen-units = 1

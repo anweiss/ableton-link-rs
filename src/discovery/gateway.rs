@@ -265,7 +265,11 @@ impl PeerGateway {
         notifier: Arc<Notify>,
         open: DispatchReceiver,
     ) {
-        self.listen_with_signal(rx_event, notifier, open, tokio::signal::ctrl_c())
+        #[cfg(not(target_os = "espidf"))]
+        let stop = tokio::signal::ctrl_c();
+        #[cfg(target_os = "espidf")]
+        let stop = std::future::pending();
+        self.listen_with_signal(rx_event, notifier, open, stop)
             .await;
     }
 

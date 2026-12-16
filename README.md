@@ -89,8 +89,9 @@ cargo run --example platform_demo
 ```
 
 See the [examples guide](docs/examples.md) for controls, playback configuration,
-and Docker setup. The timing core can build for ESP32 without `std`, but the
-[networked ESP32 example](examples/esp32/README.md) is not currently supported.
+and Docker setup. The [ESP32 demo](examples/esp32/README.md) is a standalone
+firmware build for a single IPv4 Wi-Fi station. See the guide for SDK settings
+and on-device validation status. The timing core also builds without `std`.
 LinkAudio speaker playback uses bounded, nonblocking
 buffering with startup/recovery prefill and smoothed discontinuities.
 

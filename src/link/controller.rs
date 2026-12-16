@@ -1,4 +1,5 @@
 use crate::platform::io_context::{retry_state, try_state};
+use crate::platform::AtomicU64;
 use std::{
     net::SocketAddrV4,
     sync::atomic::{AtomicBool, Ordering},
@@ -59,13 +60,13 @@ use super::{
 pub(crate) struct DispatchGate {
     active: tokio::sync::watch::Sender<DispatchState>,
     in_flight: tokio::sync::RwLock<()>,
-    subscribers: Mutex<Vec<Weak<std::sync::atomic::AtomicU64>>>,
+    subscribers: Mutex<Vec<Weak<AtomicU64>>>,
     ready: Arc<Notify>,
     /// Bumped by every reopening in [`DispatchGate::start`]. Consumers that carry state
     /// across loop iterations - state the gate's own drain cannot reach,
     /// because it does not live in a channel - compare this against the epoch
     /// the state was recorded in and discard it when they differ.
-    epoch: std::sync::atomic::AtomicU64,
+    epoch: AtomicU64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,7 +78,7 @@ enum DispatchState {
 
 pub(crate) struct DispatchReceiver {
     state: tokio::sync::watch::Receiver<DispatchState>,
-    prepared_epoch: Arc<std::sync::atomic::AtomicU64>,
+    prepared_epoch: Arc<AtomicU64>,
     ready: Arc<Notify>,
 }
 
@@ -150,7 +151,7 @@ impl DispatchGate {
             in_flight: tokio::sync::RwLock::new(()),
             subscribers: Mutex::new(Vec::new()),
             ready: Arc::new(Notify::new()),
-            epoch: std::sync::atomic::AtomicU64::new(0),
+            epoch: AtomicU64::new(0),
         }
     }
 
@@ -166,7 +167,7 @@ impl DispatchGate {
 
     /// Registers a consumer for the startup barrier and subscribes to state.
     pub(crate) fn subscribe(&self) -> DispatchReceiver {
-        let prepared_epoch = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let prepared_epoch = Arc::new(AtomicU64::new(0));
         let mut subscribers = self
             .subscribers
             .lock()

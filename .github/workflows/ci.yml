@@ -207,6 +207,7 @@ jobs:
           test -f examples/esp32/.cargo/config.toml
           test -f examples/esp32/build.rs
           test -f examples/esp32/sdkconfig.defaults
+          test -f examples/esp32/partitions.csv
           test -f examples/esp32/rust-toolchain.toml
           test -f examples/esp32/README.md
           echo "✓ All ESP32 example files present"
@@ -222,4 +223,4 @@ jobs:
         with:
           toolchain: stable
       - name: Resolve ESP32 example dependencies
-        run: cargo metadata --format-version 1 --manifest-path examples/esp32/Cargo.toml --filter-platform xtensa-esp32-espidf > /dev/null
+        run: cargo metadata --locked --format-version 1 --manifest-path examples/esp32/Cargo.toml --filter-platform xtensa-esp32-espidf > /dev/null

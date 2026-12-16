@@ -44,6 +44,7 @@ std = [
     "dep:nix",
     "dep:rustix",
     "dep:esp-idf-svc",
+    "dep:portable-atomic",
     "dep:tracing",
     "tracing-subscriber",
     "local-ip-address",
@@ -70,7 +71,7 @@ rodio = []
 rand = { version = "0.10.0", default-features = false }
 # 1.53.3 is the first release with `AsyncFd::register`, which replaces the
 # deprecated `AsyncFd::new` in src/discovery/topology.rs.
-tokio = { version = "1.53.3", features = ["full"], optional = true }
+tokio = { version = "1.53.3", features = ["macros", "net", "rt", "sync", "time"], optional = true }
 thiserror = { version = "2.0.19", optional = true }
 socket2 = { version = "0.6.4", features = ["all"], optional = true }
 tracing = { version = "0.1.37", optional = true }
@@ -78,10 +79,13 @@ tracing-subscriber = { version = "0.3.17", optional = true }
 hex = { version = "0.4.3", default-features = false, features = ["alloc"] }
 chrono = { version = "0.4.39", default-features = false, features = ["alloc"] }
 num-traits = { version = "0.2", default-features = false, features = ["libm"] }
+audio_thread_priority = { version = "0.38.0", default-features = false, optional = true }
+
+[target.'cfg(not(target_os = "espidf"))'.dependencies]
+tokio = { version = "1.53.3", features = ["full"], optional = true }
 local-ip-address = { version = "0.6.12", optional = true }
 if-addrs = { version = "0.15.0", optional = true }
 network-interface = { version = "2.0.3", optional = true }
-audio_thread_priority = { version = "0.38.0", default-features = false, optional = true }
 
 [dependencies.libc]
 # Darwin's native RFC 3678 group_req and membership constants.
@@ -101,8 +105,7 @@ rustix = { version = "1.1.4", features = ["net", "time"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101.0", features = ["Win32_Networking_WinSock", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis"], optional = true }
-# Supplies the safe `EspTaskTimerService::now()` wrapper that `platform::clock`
-# uses instead of declaring `esp_timer_get_time` as a raw C symbol. Gated to the
+# Supplies the safe ESP-IDF clock, Wi-Fi event and netif APIs. Gated to the
 # ESP-IDF target and the `std` feature so its build script never runs for
 # hosted targets or the timing-only core. Keep the example's version in sync.
 #
@@ -114,6 +117,7 @@ windows-sys = { version = "0.101.0", features = ["Win32_Networking_WinSock", "Wi
 # removes the very module this dependency is here for.
 [target.'cfg(target_os = "espidf")'.dependencies]
 esp-idf-svc = { version = "0.54", default-features = false, features = ["alloc"], optional = true }
+portable-atomic = { version = "1.15", optional = true }
 
 [dev-dependencies]
 # Only the RustHut and LinkAudio examples use device playback. Keep its native

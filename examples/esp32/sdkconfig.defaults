@@ -1,11 +1,17 @@
 # Rust needs a larger main task stack
-CONFIG_MAIN_TASK_STACK_SIZE=8192
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
+CONFIG_PTHREAD_TASK_STACK_SIZE_DEFAULT=12288
 
 # Enable C++ exception support (needed by some ESP-IDF components)
 CONFIG_COMPILER_CXX_EXCEPTIONS=y
 
-# Use single large app partition for development
-CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y
+# The flash command supplies the example's app partition table.
+CONFIG_ESPTOOLPY_FLASHSIZE_2MB=y
 
 # Enable WiFi
 CONFIG_ESP_WIFI_ENABLED=y
+
+# Tokio uses VFS select/eventfd; discovery uses IPv4 UDP multicast.
+CONFIG_VFS_SUPPORT_SELECT=y
+CONFIG_LWIP_IPV4=y
+CONFIG_LWIP_SO_REUSE=y

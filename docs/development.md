@@ -50,6 +50,7 @@ ableton-link-rs
 │   ├── gateway.rs           # Peer gateway
 │   ├── messages.rs          # Protocol messages
 │   ├── messenger.rs         # UDP messaging
+│   ├── ingress_espidf.rs    # IPv4 UDP sockets bound to one ESP-IDF station
 │   └── peers.rs             # Peer tracking
 ├── link_audio/              # LinkAudio subsystem (feature = "audio", no unsafe code)
 │   ├── mod.rs               # Module docs and re-exports
@@ -68,7 +69,7 @@ ableton-link-rs
 │   ├── buffer.rs            # Audio buffers and metadata
 │   ├── beat_time_mapping.rs # Local ↔ session-global beat mapping
 │   └── network_metrics.rs   # Ping/pong link quality filter
-└── platform/                # Platform abstractions (std)
+└── platform/                # Platform abstractions (std), including ESP-IDF Wi-Fi lifetime
 ```
 
 ## Feature Flags
@@ -89,7 +90,8 @@ Without `std`, core timing types, math and wire encoding are available (requires
 | macOS | 10.15+ |
 | Linux | glibc 2.28+; `libasound2-dev` for repository tests and examples that build Rodio |
 | Windows | Windows 10+ |
-| ESP32 timing core (`no_std`) | espup toolchain; the networked example is not supported |
+| ESP32 timing core (`no_std`) | Espressif Rust toolchain |
+| ESP32 standalone firmware | Espressif Rust toolchain, `ldproxy` and ESP-IDF; see [example settings and validation](../examples/esp32/README.md) |
 
 Rodio is a development dependency for the RustHut and LinkAudio examples and
 their shared playback helpers. Normal library builds, including those with the
