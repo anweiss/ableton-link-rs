@@ -14,8 +14,11 @@ addresses; the Windows fixture covers overlapping prefixes with distinct
 addresses. All three cover interface churn. Windows duplicate-address routing
 is unvalidated, and the guarantee is **interface-index routing plus rejection
 of observed topology changes**, not atomic protection against OS index reuse.
+The [issue disposition][#154 scope] separates this fix from the unvalidated
+configurations and platform integration limits below.
 
 [#154]: https://github.com/anweiss/ableton-link-rs/issues/154
+[#154 scope]: https://github.com/anweiss/ableton-link-rs/issues/154#issuecomment-7754971496
 
 ## Why arrival metadata
 
@@ -286,9 +289,9 @@ they do not establish behavior across external physical networks.
 
 Platform fixture results must be checked on the current PR head before claiming
 support for a configuration. Neither a compilation nor a deterministic selector
-test is a real multihomed network test. OS notifications and socket syscalls are separate
-operations: packet metadata still contains an index, not an atomic OS generation
-token. This implementation rejects leases after observed raw changes, including
+test is a real multihomed network test. OS notifications and socket syscalls
+are separate operations: packet metadata still contains an index, not an atomic
+OS generation token. This implementation rejects leases after observed raw changes, including
 equal-snapshot changes; it cannot claim atomic exclusion of index reuse during
 the notification-delivery/check/send race itself. Other hosted targets remain
 unsupported for managed discovery, as described above.
@@ -341,7 +344,7 @@ shim dependency or replaced by an unsupported-platform success path.
 
 ### Limits beyond ingress-index routing
 
-| Potential extension | Supported implementation/evidence | What an extension would require |
+| Current limit | Supported implementation/evidence | What would extend the guarantee |
 | --- | --- | --- |
 | Receive-to-egress incarnation identity | Captured ingress index, registered socket, observed raw-event invalidation and checked nonblocking send | A documented kernel lifetime primitive and replacement at the final send boundary, for both unicast and managed multicast |
 | Windows duplicate-address networks | Existing overlap/restart/churn fixture; provisioning rejection remains missing evidence | Usable duplicate-address adapters and independent peer-side observation of both response endpoints and multicast egress, or a configuration-specific authoritative limit |
