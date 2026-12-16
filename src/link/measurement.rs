@@ -299,6 +299,28 @@ impl MeasurementService {
                 }
             }
         });
+        self.track_listener(task);
+    }
+
+    #[cfg(target_os = "espidf")]
+    pub(crate) fn listen_on_station(
+        &self,
+        socket: Arc<UdpSocket>,
+        station: Arc<crate::platform::esp_wifi::Station>,
+    ) {
+        let retiring = station.clone();
+        let sending = station.clone();
+        self.track_listener(tokio::spawn(listen_scoped_measurements(
+            socket,
+            self.ping_responder.clone(),
+            self.pong_dispatch.clone(),
+            move || station.is_current(),
+            async move { retiring.retired().await },
+            move |socket, message, to| sending.send_if_current(|| socket.try_send_to(message, to)),
+        )));
+    }
+
+    fn track_listener(&self, task: tokio::task::JoinHandle<()>) {
         self.tasks
             .handles
             .lock()
@@ -310,6 +332,58 @@ impl MeasurementService {
         self.ping_responder
             .update_node_state(session_id, x_form)
             .await;
+    }
+}
+
+#[cfg(any(target_os = "espidf", test))]
+async fn listen_scoped_measurements(
+    socket: Arc<UdpSocket>,
+    responder: PingResponder,
+    pong_dispatch: PongDispatch,
+    is_current: impl Fn() -> bool,
+    retired: impl std::future::Future<Output = ()>,
+    send: impl Fn(&UdpSocket, &[u8], SocketAddr) -> io::Result<usize>,
+) {
+    let receive = async {
+        while is_current() {
+            let mut buf = [0; MAX_MESSAGE_SIZE + 1];
+            let Some((amt, src)) =
+                receive_measurement_datagram(&socket, || socket.try_recv_from(&mut buf)).await
+            else {
+                break;
+            };
+            if !is_current() {
+                break;
+            }
+            match message_type(&buf[..amt], src) {
+                Some(PING) => {
+                    let Some(message) = responder.pong_message(&buf[..amt], src) else {
+                        continue;
+                    };
+                    loop {
+                        if socket.writable().await.is_err() || !is_current() {
+                            return;
+                        }
+                        match send(&socket, &message, src) {
+                            Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
+                            Err(error) if error.kind() == io::ErrorKind::NotConnected => return,
+                            Err(error) => {
+                                debug!("failed to send station PONG to {}: {}", src, error)
+                            }
+                            Ok(_) => {}
+                        }
+                        break;
+                    }
+                }
+                Some(PONG) => dispatch_pong(&pong_dispatch, &buf[..amt], src),
+                _ => {}
+            }
+        }
+    };
+    select! {
+        biased;
+        _ = retired => {}
+        _ = receive => {}
     }
 }
 
@@ -1732,6 +1806,60 @@ mod tests {
         );
         assert_eq!(received, Some((4, sender)));
         assert_eq!(&buf[..4], b"pong");
+    }
+
+    #[tokio::test]
+    async fn scoped_measurement_socket_serves_ping_and_pong_until_retirement() {
+        use std::time::Duration;
+        use tokio::{sync::watch, time::timeout};
+
+        let receiver = Arc::new(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap());
+        let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let endpoint = receiver.local_addr().unwrap();
+        let peer = sender.local_addr().unwrap();
+        let (tx, mut rx) = mpsc::channel(1);
+        let dispatch = Arc::new(Mutex::new(HashMap::from([(peer, tx)])));
+        let responder = PingResponder::new(
+            receiver.clone(),
+            SessionId::default(),
+            GhostXForm::default(),
+            Clock::new(),
+        );
+        let (retire, mut retired) = watch::channel(false);
+        let current = retired.clone();
+        let listener = tokio::spawn(listen_scoped_measurements(
+            receiver.clone(),
+            responder,
+            dispatch,
+            move || !*current.borrow(),
+            async move {
+                let _ = retired.wait_for(|retired| *retired).await;
+            },
+            UdpSocket::try_send_to,
+        ));
+
+        let ping = encode_message(PING, &Payload::default()).unwrap();
+        sender.send_to(&ping, endpoint).await.unwrap();
+        let mut buf = [0; MAX_MESSAGE_SIZE];
+        let (size, from) = timeout(Duration::from_secs(2), sender.recv_from(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(from, endpoint);
+        assert_eq!(message_type(&buf[..size], from), Some(PONG));
+
+        let pong = encode_message(PONG, &Payload::default()).unwrap();
+        sender.send_to(&pong, endpoint).await.unwrap();
+        assert_eq!(
+            timeout(Duration::from_secs(2), rx.recv()).await.unwrap(),
+            Some((pong, peer))
+        );
+        retire.send_replace(true);
+        timeout(Duration::from_secs(2), listener)
+            .await
+            .expect("retirement cancels an idle reader")
+            .unwrap();
+        assert_eq!(Arc::strong_count(&receiver), 1);
     }
 
     #[tokio::test]

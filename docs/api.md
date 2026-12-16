@@ -23,7 +23,8 @@ composition helpers remain available without `std`.
 
 ## LinkAudio Usage
 
-Audio sharing is opt-in via the `audio` feature, which implies `std`:
+Audio sharing is opt-in via the `audio` feature, which implies `std`.
+LinkAudio is not available on ESP-IDF.
 
 <!-- x-release-please-start-version -->
 ```toml
@@ -60,6 +61,23 @@ link.set_audio_endpoint_callback(|peer_id, endpoint| { /* ... */ });
 let state = link.capture_app_session_state();
 link.commit_app_session_state(state).await?;
 ```
+
+On ESP-IDF with `std`, mount `eventfd` before creating Link and attach
+`platform::esp_wifi::WifiStation` to the default station after it receives an
+IPv4 address. Keep the station guard and netif alive until Link is dropped.
+If `WifiStation::is_current()` becomes false, drop Link and the old guard
+before attaching again. Disconnects and live IPv4 address changes retire the
+guard, including loss followed by the same DHCP address. Timing measurements
+use the same station scope as discovery. On ESP-IDF, a `PeerGateway` caller
+can supply a dedicated IPv4 measurement socket bound to that address or the
+IPv4 wildcard. The gateway binds it to the station device, discards pending
+datagrams from before binding, and stops listening on retirement. See the
+[ESP32 example](../examples/esp32/README.md) for SDK settings and the reconnect loop.
+
+Retirement closes send admission without blocking the network task. An already
+admitted send may finish; it retains the old station registration through the
+socket call, so a replacement cannot attach until that call has returned.
+This does not recall a datagram already handed to lwIP.
 
 ## SessionState
 

@@ -61,7 +61,7 @@ fn new_std_udp_reuseport(addr: SocketAddr) -> std::io::Result<std::net::UdpSocke
         // Set SO_REUSEPORT on Unix systems so multiple sockets (discovery
         // listener, send_byebye, etc.) can bind to the same multicast port
         // concurrently.
-        #[cfg(unix)]
+        #[cfg(all(unix, not(target_os = "espidf")))]
         udp_sock.set_reuse_port(true)?;
     }
 
@@ -149,6 +149,12 @@ struct LocalIdentity {
 struct LocalDelivery(Mutex<LocalIdentity>);
 
 impl LocalDelivery {
+    #[cfg(target_os = "espidf")]
+    fn identity() -> LocalIdentity {
+        LocalIdentity::default()
+    }
+
+    #[cfg(not(target_os = "espidf"))]
     fn identity() -> LocalIdentity {
         let Ok(interfaces) = if_addrs::get_if_addrs() else {
             return LocalIdentity::default();
@@ -1193,7 +1199,7 @@ fn add_interface_locked(
         .flat_map(InterfaceSocket::registrations)
         .any(|other| other.identity.index == entry.identity.index)
     {
-        set_membership(multicast_socket, entry.identity.index, true)?;
+        set_membership(multicast_socket, &entry.identity, true)?;
     }
     drain_socket(multicast_socket);
     match sockets.get_mut(&addr) {
@@ -1248,7 +1254,7 @@ fn remove_interface_locked(
             .flat_map(InterfaceSocket::registrations)
             .any(|other| other.identity.index == identity.index)
         {
-            if let Err(error) = set_membership(multicast_socket, identity.index, false) {
+            if let Err(error) = set_membership(multicast_socket, identity, false) {
                 warn!(
                     "failed to leave discovery membership on {}: {}",
                     identity.addr, error
@@ -2247,7 +2253,18 @@ async fn send_registered(
                 )));
             }
             // No await between checking the registration and the actual syscall.
-            Some(entry.socket.try_send_to(message, to.into()))
+            let send = || entry.socket.try_send_to(message, to.into());
+            #[cfg(target_os = "espidf")]
+            let result = match &entry.topology {
+                Some(topology) => topology.send_if_current(send),
+                None => Err(std::io::Error::new(
+                    std::io::ErrorKind::NotConnected,
+                    "ingress socket has no station registration",
+                )),
+            };
+            #[cfg(not(target_os = "espidf"))]
+            let result = send();
+            Some(result)
             }) => result,
         };
         match result {
@@ -2654,21 +2671,6 @@ pub fn send_byebye(node_state: NodeId) {
 pub(crate) fn send_byebye_to(node_state: NodeId, destination: SocketAddrV4) {
     info!("sending bye bye");
 
-    let socket = match new_std_udp_reuseport(MULTICAST_IP_ANY.into()) {
-        Ok(s) => s,
-        Err(e) => {
-            warn!("Failed to create socket for BYEBYE: {}", e);
-            return;
-        }
-    };
-    if let Err(error) = socket
-        .set_broadcast(true)
-        .and_then(|()| socket.set_multicast_ttl_v4(2))
-    {
-        warn!("Failed to configure BYEBYE socket: {}", error);
-        return;
-    }
-
     let message = match encode_message(node_state, 0, BYEBYE, &Payload::default(), 0) {
         Ok(m) => m,
         Err(e) => {
@@ -2677,7 +2679,16 @@ pub(crate) fn send_byebye_to(node_state: NodeId, destination: SocketAddrV4) {
         }
     };
 
-    if let Err(e) = socket.send_to(&message, destination) {
+    #[cfg(target_os = "espidf")]
+    let result = super::ingress::send_byebye(&message, destination);
+    #[cfg(not(target_os = "espidf"))]
+    let result = (|| {
+        let socket = new_std_udp_reuseport(MULTICAST_IP_ANY.into())?;
+        socket.set_broadcast(true)?;
+        socket.set_multicast_ttl_v4(2)?;
+        socket.send_to(&message, destination).map(|_| ())
+    })();
+    if let Err(e) = result {
         warn!("Failed to send BYEBYE: {}", e);
     }
 }

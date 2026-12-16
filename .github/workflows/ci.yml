@@ -207,6 +207,7 @@ jobs:
           test -f examples/esp32/.cargo/config.toml
           test -f examples/esp32/build.rs
           test -f examples/esp32/sdkconfig.defaults
+          test -f examples/esp32/partitions.csv
           test -f examples/esp32/rust-toolchain.toml
           test -f examples/esp32/README.md
           echo "✓ All ESP32 example files present"

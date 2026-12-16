@@ -13,7 +13,9 @@ pub(crate) mod sync;
 #[cfg(feature = "std")]
 pub mod discovery;
 pub mod link;
-#[cfg(feature = "audio")]
+#[cfg(all(feature = "audio", target_os = "espidf"))]
+compile_error!("the `audio` feature is not supported on ESP-IDF");
+#[cfg(all(feature = "audio", not(target_os = "espidf")))]
 pub mod link_audio;
 #[cfg(feature = "std")]
 pub mod platform;

@@ -1,1 +1,3 @@
 /target
+/examples/esp32/Cargo.lock
+/examples/esp32/target

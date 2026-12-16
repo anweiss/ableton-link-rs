@@ -5,15 +5,16 @@
 //! the on-board LED (GPIO2) on every beat while printing session info.
 
 use ableton_link_rs::link::BasicLink;
+use ableton_link_rs::platform::esp_wifi::WifiStation;
 use esp_idf_svc::eventloop::EspSystemEventLoop;
 use esp_idf_svc::hal::gpio::*;
 use esp_idf_svc::hal::peripherals::Peripherals;
+use esp_idf_svc::io::vfs::MountedEventfs;
 use esp_idf_svc::nvs::EspDefaultNvsPartition;
 use esp_idf_svc::wifi::{BlockingWifi, ClientConfiguration, Configuration, EspWifi};
 use log::*;
-use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 // ── WiFi credentials ────────────────────────────────────────────────
 // Change these to match your network, or set the environment variables
@@ -48,7 +49,7 @@ fn main() -> anyhow::Result<()> {
     info!("Connecting to WiFi SSID: {}", WIFI_SSID);
     let mut wifi = BlockingWifi::wrap(
         EspWifi::new(peripherals.modem, sysloop.clone(), Some(nvs))?,
-        sysloop,
+        sysloop.clone(),
     )?;
 
     wifi.set_configuration(&Configuration::Client(ClientConfiguration {
@@ -58,61 +59,44 @@ fn main() -> anyhow::Result<()> {
     }))?;
 
     wifi.start()?;
-    wifi.connect()?;
-    wifi.wait_netif_up()?;
-
-    let ip_info = wifi.wifi().sta_netif().get_ip_info()?;
-    info!("WiFi connected — IP: {}", ip_info.ip);
-
-    // ── 4. Create Ableton Link session ──────────────────────────────
-    // BasicLink::new() is async, so we spin up a small Tokio runtime.
+    // Both Tokio runtimes use ESP-IDF eventfd for Mio readiness wakeups.
+    let _eventfs = MountedEventfs::mount(4)?;
     let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
+        .enable_time()
         .build()?;
 
-    let link = rt.block_on(async {
-        let mut link = BasicLink::new(DEFAULT_TEMPO).await.unwrap();
-        link.enable().await;
-        info!("Link enabled at {} BPM", DEFAULT_TEMPO);
-        link
-    });
-
-    // Wrap in Arc<Mutex<>> so both the monitor thread and the main
-    // loop can access it.
-    let link = Arc::new(Mutex::new(link));
-
-    // ── 5. Monitoring task ──────────────────────────────────────────
-    // Spawns a thread that prints peer count, tempo and beat position
-    // once per second.
-    let link_monitor = Arc::clone(&link);
-    thread::Builder::new()
-        .name("link-monitor".into())
-        .stack_size(4096)
-        .spawn(move || loop {
-            if let Ok(link) = link_monitor.lock() {
-                let state = link.capture_app_session_state();
-                let clock = link.clock();
-                let time = clock.micros();
-                let tempo = state.tempo();
-                let beat = state.beat_at_time(time, QUANTUM);
-                let phase = state.phase_at_time(time, QUANTUM);
-                let peers = link.num_peers();
-
-                info!(
-                    "peers: {} | tempo: {:.1} BPM | beat: {:.2} | phase: {:.2}",
-                    peers, tempo, beat, phase,
-                );
-            }
-            thread::sleep(Duration::from_secs(1));
-        })?;
-
-    // ── 6. LED blink loop (main thread) ─────────────────────────────
-    // Turns the LED on when the phase is near zero (< 0.1 of a beat),
-    // giving a visual pulse on each downbeat — matching the behaviour
-    // of the C++ ESP32 example.
-    info!("Entering LED blink loop (GPIO2)");
     loop {
-        if let Ok(link) = link.lock() {
+        let connect = (|| {
+            if !wifi.is_connected()? {
+                wifi.connect()?;
+            }
+            wifi.wait_netif_up()
+        })();
+        if let Err(error) = connect {
+            warn!("Wi-Fi not ready: {error}; retrying");
+            thread::sleep(Duration::from_secs(1));
+            continue;
+        }
+
+        let netif = wifi.wifi().sta_netif();
+        let station = match WifiStation::attach(netif, &sysloop) {
+            Ok(station) => station,
+            Err(error) if error.kind() == std::io::ErrorKind::AddrNotAvailable => {
+                thread::sleep(Duration::from_millis(100));
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let mut link = match rt.block_on(BasicLink::new(DEFAULT_TEMPO)) {
+            Ok(link) => link,
+            Err(_) if !station.is_current() => continue,
+            Err(error) => return Err(error.into()),
+        };
+        rt.block_on(link.enable());
+        info!("Link enabled at {DEFAULT_TEMPO:.0} BPM");
+
+        let mut report_at = Instant::now();
+        while station.is_current() {
             let state = link.capture_app_session_state();
             let time = link.clock().micros();
             let phase = state.phase_at_time(time, QUANTUM);
@@ -122,9 +106,21 @@ fn main() -> anyhow::Result<()> {
             } else {
                 led.set_low()?;
             }
+            let now = Instant::now();
+            if now >= report_at {
+                info!(
+                    "peers: {} | tempo: {:.1} BPM | beat: {:.2} | phase: {:.2}",
+                    link.num_peers(),
+                    state.tempo(),
+                    state.beat_at_time(time, QUANTUM),
+                    phase,
+                );
+                report_at = now + Duration::from_secs(1);
+            }
+            thread::sleep(Duration::from_millis(10));
         }
-
-        // ~10 ms tick keeps LED timing responsive without busy-spinning.
-        thread::sleep(Duration::from_millis(10));
+        led.set_low()?;
+        rt.block_on(link.disable());
+        info!("Wi-Fi station changed; restarting Link discovery");
     }
 }

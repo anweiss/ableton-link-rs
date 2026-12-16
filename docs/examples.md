@@ -39,8 +39,8 @@ Host networking is required for Ableton Link peer discovery across the network.
 
 ## ESP32
 
-The timing core builds without `std` on ESP32. The standalone Wi-Fi demo is
-blocked on ESP-IDF support in managed discovery.
+The ESP32 Wi-Fi demo uses managed Link Classic discovery on one IPv4 station.
+The timing core also builds without `std`.
 See [`examples/esp32/README.md`](../examples/esp32/README.md) for the core check
 and the firmware setup notes.
 

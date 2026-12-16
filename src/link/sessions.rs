@@ -1,13 +1,11 @@
 use crate::platform::io_context::{retry_state, try_state};
+use crate::platform::AtomicU64;
 use std::{
     collections::HashMap,
     fmt::{self, Display},
     mem,
     num::NonZeroU64,
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        Arc, Mutex,
-    },
+    sync::{atomic::Ordering, Arc, Mutex},
 };
 
 use chrono::Duration;
