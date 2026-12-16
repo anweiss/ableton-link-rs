@@ -44,6 +44,8 @@ pub struct PeerGateway {
     pub peer_state: Arc<Mutex<PeerState>>,
     pub session_peer_counter: Arc<Mutex<SessionPeerCounter>>,
     pub measurement_service: MeasurementService,
+    #[cfg(target_os = "espidf")]
+    measurement_scope: (Arc<crate::platform::esp_wifi::Station>, Arc<UdpSocket>),
     epoch: Instant,
     messenger: Messenger,
     tx_peer_event: Sender<PeerEvent>,
@@ -177,7 +179,11 @@ impl PeerGateway {
         let (tx_peer_event, rx_peer_event) = mpsc::channel::<PeerEvent>(1);
         let epoch = Instant::now();
         let gate = Arc::new(DispatchGate::new_open());
-        // let ping_responder_unicast_socket = Arc::new(new_udp_reuseport(UNICAST_IP_ANY));
+        #[cfg(target_os = "espidf")]
+        let measurement_scope = (
+            super::ingress::scope_measurement_socket(&ping_responder_unicast_socket)?,
+            ping_responder_unicast_socket.clone(),
+        );
 
         if let Ok(mut state) = peer_state.try_lock() {
             state.measurement_endpoint =
@@ -224,6 +230,8 @@ impl PeerGateway {
             .await,
             messenger,
             measurement_service,
+            #[cfg(target_os = "espidf")]
+            measurement_scope,
             peer_state,
             tx_peer_event,
             peer_timeouts: Arc::new(Mutex::new(vec![])),
@@ -319,9 +327,14 @@ impl PeerGateway {
         let tx_peer_event = self.tx_peer_event.clone();
         let epoch = self.epoch;
 
-        // The managed ESP-IDF responder serves only the bound station socket.
         #[cfg(not(target_os = "espidf"))]
         self.measurement_service.listen(notifier.clone()).await;
+        #[cfg(target_os = "espidf")]
+        {
+            let (station, socket) = &self.measurement_scope;
+            self.measurement_service
+                .listen_on_station(socket.clone(), station.clone());
+        }
 
         let mut children = tokio::task::JoinSet::new();
         let measurement_notifier = Arc::new(Notify::new());

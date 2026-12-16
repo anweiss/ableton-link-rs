@@ -27,6 +27,10 @@ impl Station {
     pub(crate) fn is_current(&self) -> bool {
         self.lifetime.is_current()
     }
+
+    pub(crate) async fn retired(&self) {
+        self.lifetime.changed(0).await;
+    }
 }
 
 /// A registration for one IPv4 lifetime of the default ESP-IDF Wi-Fi station.

@@ -91,8 +91,9 @@ cargo run --example platform_demo
 See the [examples guide](docs/examples.md) for controls, playback configuration,
 and Docker setup. The [ESP32 demo](examples/esp32/README.md) is a standalone
 firmware build with station-scoped discovery and timing measurements over
-IPv4 Wi-Fi. See the guide for SDK settings and on-device validation status.
-The timing core also builds without `std`.
+IPv4 Wi-Fi. A station change retires both discovery and measurement sockets.
+See the guide for SDK settings and on-device validation status. The timing
+core also builds without `std`.
 LinkAudio speaker playback uses bounded, nonblocking
 buffering with startup/recovery prefill and smoothed discontinuities.
 

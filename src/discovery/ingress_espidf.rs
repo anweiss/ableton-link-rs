@@ -1,5 +1,6 @@
 use std::{
     io,
+    mem::MaybeUninit,
     net::{IpAddr, SocketAddr, SocketAddrV4},
     ops::Deref,
     os::fd::AsRawFd,
@@ -7,11 +8,11 @@ use std::{
 };
 
 use esp_idf_svc::sys;
-use socket2::{Domain, Socket, Type};
+use socket2::{Domain, SockRef, Socket, Type};
 use tokio::net::UdpSocket;
 
 use crate::platform::{
-    esp_wifi::{active_station, current_interface},
+    esp_wifi::{active_station, current_interface, Station},
     network::Ipv4Interface,
 };
 
@@ -90,6 +91,35 @@ impl PacketSocket {
             },
         ))
     }
+}
+
+pub(super) fn scope_measurement_socket(socket: &UdpSocket) -> io::Result<Arc<Station>> {
+    let station = active_station()?;
+    if !matches!(socket.local_addr()?, SocketAddr::V4(addr)
+        if addr.ip().is_unspecified() || addr.ip() == &station.interface.addr)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::AddrNotAvailable,
+            "measurement socket must use the registered station or IPv4 wildcard",
+        ));
+    }
+
+    let socket = SockRef::from(socket);
+    bind_device(&socket, &station.interface.name)?;
+    // The socket may have queued datagrams before its device was set.
+    // Drain through the descriptor, not Tokio's cached readiness.
+    let mut discarded = [MaybeUninit::uninit(); 1];
+    for _ in 0..256 {
+        match socket.recv_from(&mut discarded) {
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(station),
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::WouldBlock,
+        "measurement socket receive queue did not drain",
+    ))
 }
 
 pub(super) fn send_byebye(message: &[u8], destination: SocketAddrV4) -> io::Result<()> {
