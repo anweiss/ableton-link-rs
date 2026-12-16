@@ -184,16 +184,24 @@ it has not been validated on Linux or Windows. Use one of the verified
 Ableton/link revisions and initialize the Asio revision it pins:
 
 ```bash
-link=/path/to/Ableton/link
-git -C "$link" switch --detach d24f3ed8c989ebb3620d10d2981ebde2e1169f80
-git -C "$link" submodule update --init --checkout modules/asio-standalone
-asio="$link/modules/asio-standalone/asio/include"
-mkdir -p target/arrangement-probe
-c++ -std=c++17 -DASIO_STANDALONE -DCATCH_CONFIG_NO_POSIX_SIGNALS \
-  -Wno-multichar -I"$link" -I"$link/include" -I"$link/third_party/catch" -I"$asio" \
-  tests/fixtures/arrangement_transport.cpp "$link/src/ableton/test/catch/CatchMain.cpp" \
-  -pthread -o target/arrangement-probe/transport
-target/arrangement-probe/transport '[rust-port-probe]'
+(
+  set -eu
+  link=/path/to/Ableton/link
+  revision=d24f3ed8c989ebb3620d10d2981ebde2e1169f80
+  git -C "$link" switch --detach "$revision"
+  git -C "$link" submodule update --init --checkout modules/asio-standalone
+  test "$(git -C "$link" rev-parse HEAD)" = "$revision"
+  test "$(git -C "$link/modules/asio-standalone" rev-parse HEAD)" = 8806a6803cde7054c3049d3666d3ec36786568c5
+  git -C "$link" diff --exit-code HEAD --
+  git -C "$link/modules/asio-standalone" diff --exit-code HEAD --
+  asio="$link/modules/asio-standalone/asio/include"
+  mkdir -p target/arrangement-probe
+  c++ -std=c++17 -DASIO_STANDALONE -DCATCH_CONFIG_NO_POSIX_SIGNALS \
+    -Wno-multichar -I"$link" -I"$link/include" -I"$link/third_party/catch" -I"$asio" \
+    tests/fixtures/arrangement_transport.cpp "$link/src/ableton/test/catch/CatchMain.cpp" \
+    -pthread -o target/arrangement-probe/transport
+  target/arrangement-probe/transport '[rust-port-probe]'
+)
 ```
 
 Passing reproduces the upstream limitations; it does not validate network
