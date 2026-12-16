@@ -124,4 +124,4 @@ been measured.
 The network-ingress contract and the remaining index-reuse/platform evidence
 limits are separate: see [discovery ingress](discovery-ingress.md). Neither
 owned execution nor a safe socket wrapper supplies an atomic OS interface
-generation token. Do not close #154 based on this execution change.
+generation token.

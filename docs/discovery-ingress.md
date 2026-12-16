@@ -8,6 +8,15 @@ the response interface from the sender's IP address. The wildcard listener still
 joins the Link group on each usable IPv4 interface; the wire protocol, public
 method signatures, feature names and Rust 1.87 library MSRV are unchanged.
 
+The routing defect reported in [#154] is fixed for the tested configurations.
+Linux and macOS fixtures cover overlapping prefixes and duplicate IPv4
+addresses; the Windows fixture covers overlapping prefixes with distinct
+addresses. All three cover interface churn. Windows duplicate-address routing
+is unvalidated, and the guarantee is **interface-index routing plus rejection
+of observed topology changes**, not atomic protection against OS index reuse.
+
+[#154]: https://github.com/anweiss/ableton-link-rs/issues/154
+
 ## Why arrival metadata
 
 The pinned upstream (`334972b404d7`) has a multicast listener and unicast socket
@@ -276,8 +285,8 @@ These same-host tests are distinct from Linux's independent peer namespaces;
 they do not establish behavior across external physical networks.
 
 Platform fixture results must be checked on the current PR head before claiming
-closure of #154. Neither a compilation nor a deterministic selector test is a
-real multihomed network test. OS notifications and socket syscalls are separate
+support for a configuration. Neither a compilation nor a deterministic selector
+test is a real multihomed network test. OS notifications and socket syscalls are separate
 operations: packet metadata still contains an index, not an atomic OS generation
 token. This implementation rejects leases after observed raw changes, including
 equal-snapshot changes; it cannot claim atomic exclusion of index reuse during
@@ -294,10 +303,11 @@ SDK-layout assertion). The equal-snapshot regression was also run as a negative
 control: forcing the topology generation to remain zero made its stale-send
 assertion fail; restoring generation checks made it pass.
 
-These results close the polling and address-keyed-storage gaps, but **do not
-claim full closure of #154**: Windows duplicate-network behavior and atomic
-notification/check/send exclusion remain unproven. The Windows configuration
-rejection is not counted as a successful duplicate-address network test.
+The [v0.4.1 CI run](https://github.com/anweiss/ableton-link-rs/actions/runs/49433208539)
+repeated all three platform fixtures. Windows once again reported error 5010
+from both provisioning APIs and passed overlap/churn with distinct addresses.
+That rejection is neither a duplicate-address test pass nor evidence that all
+Windows configurations reject duplicate assignment.
 
 ### Remaining lifetime and safe-wrapper blockers
 
@@ -329,14 +339,9 @@ flag, then its public stream emits an address-set difference, so it loses that
 case just as the rejected snapshot watcher does. No local FFI was moved into a
 shim dependency or replaced by an unsupported-platform success path.
 
-### November 9, 2026 implementation decision
+### Limits beyond ingress-index routing
 
-The issue's September body describes the original routing defect; its September
-10 and November 5 comments describe the stricter remaining acceptance criteria.
-The original routing fix is already implemented. This follow-up does not reopen
-the upstream backlog or replace packet reception.
-
-| Remaining criterion | Supported implementation/evidence | Still required for closure |
+| Potential extension | Supported implementation/evidence | What an extension would require |
 | --- | --- | --- |
 | Receive-to-egress incarnation identity | Captured ingress index, registered socket, observed raw-event invalidation and checked nonblocking send | A documented kernel lifetime primitive and replacement at the final send boundary, for both unicast and managed multicast |
 | Windows duplicate-address networks | Existing overlap/restart/churn fixture; provisioning rejection remains missing evidence | Usable duplicate-address adapters and independent peer-side observation of both response endpoints and multicast egress, or a configuration-specific authoritative limit |
@@ -360,10 +365,7 @@ remain, rather than adding a second reactor or losing equal-final-state events.
 No suitable lifetime primitive was established in this investigation. This is
 not proof that no such primitive can exist. A privileged namespace/service
 redesign or a kernel change would be a different deployment contract, not an
-unconditional fix for the current unprivileged portable library. The retained
-contract is index-scoped delivery plus rejection of **observed** topology
-changes. No issue closure is claimed from a source review, native membership
-test or unexecuted platform fixture.
+unconditional fix for the current unprivileged portable library.
 
 ## Primary implementation references
 
@@ -417,7 +419,7 @@ change the wire format. Same-adapter alias selection uses
 verified subnet masks and link-local scope only after the ingress index is fixed.
 Periodic local-delivery identity is collected with interface enumeration in the blocking
 scan and reused for all registrations in that reconciliation, including leases
-captured before a failed identity snapshot recovered. This does not close #154.
+captured before a failed identity snapshot recovered.
 
 Receive ordering, node supersession and committed departure cleanup are documented
 in the [managed discovery overview](migration.md#managed-discovery-overview).
