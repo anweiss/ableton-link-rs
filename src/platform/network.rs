@@ -245,6 +245,7 @@ mod tests {
             index,
             oper_status: status,
             is_p2p: false,
+            mac_addr: None,
             #[cfg(windows)]
             adapter_name: format!("adapter-{index:?}"),
             addr: IfAddr::V4(Ifv4Addr {
