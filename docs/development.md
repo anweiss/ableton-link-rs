@@ -162,3 +162,48 @@ node --test .github/scripts/test-upstream-automation.cjs
 For agentic workflow source changes, use the pinned compiler and
 [lock-file verification procedure](upstream-automation.md); never edit generated
 locks by hand.
+
+## Arrangement transport interoperability
+
+The [stock-controller probe](../tests/fixtures/arrangement_transport.cpp)
+reproduces the two blockers in [#214](https://github.com/anweiss/ableton-link-rs/issues/214).
+It passed against Ableton/link `84320bd63bfac831af4062247c841838cb8f2b16` and
+`d24f3ed8c989ebb3620d10d2981ebde2e1169f80`, using Asio
+`8806a6803cde7054c3049d3666d3ec36786568c5`.
+
+Given a newer Classic stop and an older arrangement-authorized play, an
+arrangement-enabled observer ends stopped if the Classic command arrives first
+but playing if the arrangement command arrives first. Repeating the same valid
+announcements does not reconcile the observers. Separately, moving only the
+arrangement timestamp can move the mapped beat origin when the clock rates
+differ. Matching the wire bytes does not resolve either behavior.
+
+Run this controller-level probe from the Rust repository root on macOS with
+Apple Clang. The command uses the macOS SDK's `htonll`/`ntohll` definitions;
+it has not been validated on Linux or Windows. Use one of the verified
+Ableton/link revisions and initialize the Asio revision it pins:
+
+```bash
+(
+  set -eu
+  link=/path/to/Ableton/link
+  revision=d24f3ed8c989ebb3620d10d2981ebde2e1169f80
+  git -C "$link" switch --detach "$revision"
+  git -C "$link" submodule update --init --checkout modules/asio-standalone
+  test "$(git -C "$link" rev-parse HEAD)" = "$revision"
+  test "$(git -C "$link/modules/asio-standalone" rev-parse HEAD)" = 8806a6803cde7054c3049d3666d3ec36786568c5
+  git -C "$link" diff --exit-code HEAD --
+  git -C "$link/modules/asio-standalone" diff --exit-code HEAD --
+  asio="$link/modules/asio-standalone/asio/include"
+  mkdir -p target/arrangement-probe
+  c++ -std=c++17 -DASIO_STANDALONE -DCATCH_CONFIG_NO_POSIX_SIGNALS \
+    -Wno-multichar -I"$link" -I"$link/include" -I"$link/third_party/catch" -I"$asio" \
+    tests/fixtures/arrangement_transport.cpp "$link/src/ableton/test/catch/CatchMain.cpp" \
+    -pthread -o target/arrangement-probe/transport
+  target/arrangement-probe/transport '[rust-port-probe]'
+)
+```
+
+Passing reproduces the upstream limitations; it does not validate network
+transport or a Rust port. Revisit the port when the mixed ordering and anchor
+behavior can be tested without relying on changes to an unmodified peer.
