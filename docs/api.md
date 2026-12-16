@@ -66,8 +66,11 @@ On ESP-IDF with `std`, mount `eventfd` before creating Link and attach
 `platform::esp_wifi::WifiStation` to the default station after it receives an
 IPv4 address. Keep the station guard and netif alive until Link is dropped.
 If `WifiStation::is_current()` becomes false, drop Link and the old guard
-before attaching again. See the [ESP32 example](../examples/esp32/README.md)
-for SDK settings and the reconnect loop.
+before attaching again. Disconnects and live IPv4 address changes retire the
+guard, including loss followed by the same DHCP address. Managed timing
+measurements use the same station scope as discovery. See the
+[ESP32 example](../examples/esp32/README.md) for SDK settings and the reconnect
+loop.
 
 ## SessionState
 

@@ -71,13 +71,13 @@ The dev profile optimizes for size to fit the ESP32 flash-mapped instruction
 region. The checked-in `sdkconfig.defaults` sets main and pthread stack sizes,
 VFS `select`, IPv4 and reusable UDP sockets. The example
 mounts ESP-IDF `eventfd` before creating Link's Tokio reactor. Its station
-guard invalidates old discovery sockets on Wi-Fi or IP events; the firmware
-drops the old controller and sockets before attaching again. lwIP restricts
-discovery sockets and shutdown announcements to the station interface; the
-multicast socket is also bound to the Link group. ESP-IDF uses these socket
-bindings rather than per-packet
-destination metadata. The Linux, macOS and Windows packet-metadata paths do not
-change.
+guard retires discovery leases on disconnect and on live lwIP address changes,
+even if DHCP restores the old address before ESP-IDF reports lost IP. The
+firmware drops the old controller and sockets before attaching again. lwIP
+restricts discovery, managed timing measurements, and shutdown announcements
+to the station; the multicast socket is also bound to the Link group. ESP-IDF
+uses these socket bindings rather than per-packet destination metadata. The
+Linux, macOS and Windows packet-metadata paths do not change.
 
 ## Flash & Monitor
 

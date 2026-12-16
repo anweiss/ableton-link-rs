@@ -1,5 +1,4 @@
-use crate::platform::AtomicU64;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use super::{
@@ -38,7 +37,7 @@ pub struct AtomicSessionState {
     is_enabled: AtomicBool,
 
     /// Last known peer count for determining connection state
-    peer_count: AtomicU64,
+    peer_count: AtomicUsize,
 }
 
 impl AtomicSessionState {
@@ -46,7 +45,7 @@ impl AtomicSessionState {
         Self {
             rt_handler: Arc::new(SafeRtSessionStateHandler::new(initial_state)),
             is_enabled: AtomicBool::new(false),
-            peer_count: AtomicU64::new(0),
+            peer_count: AtomicUsize::new(0),
         }
     }
 
@@ -152,12 +151,12 @@ impl AtomicSessionState {
 
     /// Update peer count (affects session behavior)
     pub fn set_peer_count(&self, count: usize) {
-        self.peer_count.store(count as u64, Ordering::Release);
+        self.peer_count.store(count, Ordering::Release);
     }
 
     /// Get current peer count
     pub fn peer_count(&self) -> usize {
-        self.peer_count.load(Ordering::Acquire) as usize
+        self.peer_count.load(Ordering::Acquire)
     }
 
     /// Check if there are pending updates

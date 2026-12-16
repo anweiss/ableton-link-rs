@@ -319,6 +319,8 @@ impl PeerGateway {
         let tx_peer_event = self.tx_peer_event.clone();
         let epoch = self.epoch;
 
+        // The managed ESP-IDF responder serves only the bound station socket.
+        #[cfg(not(target_os = "espidf"))]
         self.measurement_service.listen(notifier.clone()).await;
 
         let mut children = tokio::task::JoinSet::new();

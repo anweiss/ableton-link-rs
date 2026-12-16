@@ -72,6 +72,11 @@ ableton-link-rs
 └── platform/                # Platform abstractions (std), including ESP-IDF Wi-Fi lifetime
 ```
 
+On ESP-IDF, a lwIP callback retires the station lifetime on live IPv4 changes.
+The portable 64-bit counters used by Link's tasks on Xtensa take
+priority-inheriting ESP-IDF mutexes, not spin locks. The session peer count
+uses a native atomic, and LinkAudio remains disabled on ESP-IDF.
+
 ## Feature Flags
 
 | Feature | Default | Description |

@@ -2,12 +2,10 @@
 
 use std::{
     io,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Mutex, Weak,
-    },
+    sync::{Arc, Mutex, Weak},
 };
 
+use super::{network::Ipv4Interface, station_lifetime::StationLifetime};
 use esp_idf_svc::{
     eventloop::{
         EspEvent, EspEventDeserializer, EspEventSource, EspSubscription, EspSystemEventLoop, System,
@@ -17,32 +15,12 @@ use esp_idf_svc::{
     sys::{self, EspError},
     wifi::WifiEvent,
 };
-use tokio::sync::Notify;
-
-use super::network::Ipv4Interface;
 
 static ACTIVE: Mutex<Weak<Station>> = Mutex::new(Weak::new());
 
-#[derive(Default)]
-struct Lifetime {
-    retired: AtomicBool,
-    changed: Notify,
-}
-
-impl Lifetime {
-    fn retire(&self) {
-        self.retired.store(true, Ordering::SeqCst);
-        self.changed.notify_waiters();
-    }
-
-    fn is_current(&self) -> bool {
-        !self.retired.load(Ordering::SeqCst)
-    }
-}
-
 pub(crate) struct Station {
     pub(crate) interface: Ipv4Interface,
-    lifetime: Arc<Lifetime>,
+    lifetime: Arc<StationLifetime>,
 }
 
 impl Station {
@@ -82,7 +60,7 @@ impl<'a> WifiStation<'a> {
             ));
         }
 
-        let lifetime = Arc::new(Lifetime::default());
+        let lifetime = Arc::new(StationLifetime::default());
         let wifi_lifetime = lifetime.clone();
         let wifi = events
             .subscribe::<WifiEvent, _>(move |event| {
@@ -116,15 +94,16 @@ impl<'a> WifiStation<'a> {
             })
             .map_err(esp_error)?;
 
+        live_netif::watch(netif, &lifetime)?;
         let addr = netif.get_ip_info().map_err(esp_error)?.ip;
         let index = netif.get_index();
-        if !lifetime.is_current()
-            || !netif.is_up().map_err(esp_error)?
+        if !netif.is_up().map_err(esp_error)?
             || !(1..=u32::from(u8::MAX)).contains(&index)
             || addr.is_unspecified()
             || addr.is_loopback()
             || addr.is_multicast()
             || addr.is_broadcast()
+            || !lifetime.is_current()
         {
             return Err(io::Error::new(
                 io::ErrorKind::AddrNotAvailable,
@@ -190,16 +169,80 @@ impl Topology {
     }
 
     pub(crate) fn check(&self) -> io::Result<u64> {
-        Ok(u64::from(!self.0.is_current()))
+        Ok(self.0.lifetime.generation())
     }
 
     pub(crate) async fn changed(&self, epoch: u64) -> io::Result<()> {
-        let notified = self.0.lifetime.changed.notified();
-        tokio::pin!(notified);
-        notified.as_mut().enable();
-        if self.check()? == epoch {
-            notified.await;
-        }
+        self.0.lifetime.changed(epoch).await;
         Ok(())
+    }
+}
+
+// esp-idf-svc exposes only ESP events, and the lost-IP event is timer-delayed.
+// The SDK's lwIP callback observes address removal even if DHCP restores the
+// same address before that timer fires.
+#[allow(unsafe_code)]
+mod live_netif {
+    use super::{sys, Arc, EspNetif, Mutex, RawHandle, StationLifetime};
+    use crate::platform::station_lifetime::StationWatch;
+    use std::{ffi::c_void, io, ptr, sync::OnceLock};
+
+    static INSTALL: OnceLock<()> = OnceLock::new();
+    static WATCH: Mutex<Option<StationWatch>> = Mutex::new(None);
+    static mut CALLBACK: sys::netif_ext_callback_t = sys::netif_ext_callback_t {
+        callback_fn: None,
+        next: ptr::null_mut(),
+    };
+
+    pub(super) fn watch(netif: &EspNetif, lifetime: &Arc<StationLifetime>) -> io::Result<()> {
+        // All registrations are serialized by ACTIVE in WifiStation::attach.
+        if INSTALL.get().is_none() {
+            // SAFETY: the synchronous SDK call installs a process-lifetime
+            // node in the lwIP callback list on the TCP/IP thread.
+            let result = unsafe { sys::esp_netif_tcpip_exec(Some(install), ptr::null_mut()) };
+            if let Some(error) = sys::EspError::from(result) {
+                return Err(super::esp_error(error));
+            }
+            let _ = INSTALL.set(());
+        }
+        // SAFETY: netif is borrowed for this call. Store the returned pointer
+        // only as an identity; neither WATCH nor the callback dereferences it.
+        let handle = unsafe { sys::esp_netif_get_netif_impl(netif.handle()) };
+        if handle.is_null() {
+            return Err(io::Error::new(
+                io::ErrorKind::AddrNotAvailable,
+                "Wi-Fi station has no lwIP interface",
+            ));
+        }
+        *WATCH.lock().unwrap_or_else(|error| error.into_inner()) =
+            Some(StationWatch::new(handle as usize, lifetime));
+        Ok(())
+    }
+
+    unsafe extern "C" fn install(_: *mut c_void) -> sys::esp_err_t {
+        // SAFETY: only called once, from the SDK TCP/IP context. lwIP owns
+        // the static list node from here on.
+        unsafe { sys::netif_add_ext_callback(&raw mut CALLBACK, Some(netif_changed)) };
+        sys::ESP_OK
+    }
+
+    extern "C" fn netif_changed(
+        netif: *mut sys::netif,
+        reason: sys::netif_nsc_reason_t,
+        _: *const sys::netif_ext_callback_args_t,
+    ) {
+        const RETIRE: u32 = sys::LWIP_NSC_IPV4_ADDRESS_CHANGED
+            | sys::LWIP_NSC_NETIF_REMOVED
+            | sys::LWIP_NSC_STATUS_CHANGED;
+        if u32::from(reason) & RETIRE != 0 {
+            let lifetime = WATCH
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .as_ref()
+                .and_then(|watch| watch.lifetime_for(netif as usize));
+            if let Some(lifetime) = lifetime {
+                lifetime.retire();
+            }
+        }
     }
 }
