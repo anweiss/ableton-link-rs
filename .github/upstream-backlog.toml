@@ -37,8 +37,8 @@ schema_version = 1
 # the submodule pin, and the validator fails if this drifts from it.
 [watermark]
 pinned = "62c7f1f5af183ac3317b418a2bda226d57428097"
-upstream = "d24f3ed8c989ebb3620d10d2981ebde2e1169f80"
-commits_behind = 151
+upstream = "fd3cc12552995f16dd91109b4122fd02d8594f9f"
+commits_behind = 163
 
 # ---------------------------------------------------------------------------
 # Port items, in upstream ancestry order (oldest first). The port workflow
@@ -408,6 +408,62 @@ note = "Managed discovery preserves an IPv6-only audio observation through admis
 why = "a667e82 makes measurement fail normally instead of throwing an uncaught address-cast error when an IPv4 gateway cannot use an IPv6 endpoint. d24f3ed ignores an IPv6 audio announcement on an IPv4 interface before touching the receiver map. Rust currently collapses that announcement to `None`, which peer sync interprets as withdrawing the last usable endpoint. Carry the distinction only in the internal decode, observation and merge path; resolve an ignored announcement to the previously published endpoint before making a peer change. Keep the public `Option<SocketAddrV4>` fields on `PeerStateMessageType` and `PeerState`. Cover IPv4 announcement followed by IPv6 (existing receiver retained, no `PeerStateChange::AudioEndpoint` or endpoint callback) and then a genuine withdrawal (receiver removed and change reported). This touches the decoder, not the wire layout or encoder."
 impact = "A peer announcing an address of the wrong IP family could make upstream throw an uncaught error. This crate should simply fail that measurement or ignore that audio endpoint, and in particular keep using an address the peer announced earlier instead of treating the odd announcement as the peer going away, so one odd peer cannot disrupt a session."
 
+[[port]]
+id = "reject-peer-endpoints-not-matching-sender"
+title = "Ignore peer announcements and audio messages whose endpoints do not match the sender"
+upstream = ["aa5e1e2fa46aa22501258eb6d54a5f331f4163b1", "ddd9cbda3caeda3b69369103cdc0b9adead1ec1f"]
+rust = ["src/discovery/messenger.rs", "src/discovery/multi_interface_messenger.rs", "src/discovery/peers.rs", "src/link/measurement.rs", "src/link_audio/engine.rs"]
+risk = "behavior"
+status = "outstanding"
+retired_at_pin = ""
+why = "aa5e1e2: add `sameAddressIgnoringScope` / `sameEndpointIgnoringScope` to discovery/AsioTypes.hpp (v4 vs v4 compare, v6 byte compare, scope id ignored, mixed families false). `UdpMessenger::receivePeerState` now takes the datagram's `from` endpoint and drops the peer state when `isPeerStateFromSource(state, from)` (new friend in link/PeerState.hpp) is false: the measurement endpoint address, and the audio endpoint address if present, must equal the sender address. `Measurement` drops Pong messages whose `from` is not `mEndpoint` (scope ignored). ddd9cbd: link_audio/UdpMessenger.hpp only honours LinkAudio messages from endpoints of discovered peers (read the diff for exact rules). Rust: apply the same filtering in src/discovery/messenger.rs / multi_interface_messenger.rs / peers.rs, src/link/measurement.rs pong handling, and src/link_audio/engine.rs. Decode-side filtering only; no bytes change."
+impact = "Today any host on the network can announce that another machine's address is its own measurement or audio endpoint, or answer a measurement ping from the wrong address, steering a peer's traffic toward a third party. Upstream now drops such announcements and replies. Applications and peers on a shared network would be protected from spoofed or misdirected peers."
+
+[[port]]
+id = "bound-received-ttl-and-peer-tables"
+title = "Cap announced time-to-live values and the number of peers, sessions and channels tracked"
+upstream = ["e329d8f21ea2e94c51448e3901d3fc5db1f2c672"]
+rust = ["src/discovery/gateway.rs", "src/discovery/peers.rs", "src/link/sessions.rs", "src/link_audio/channels.rs", "src/link_audio/receivers.rs", "src/link_audio/messages.rs"]
+risk = "behavior"
+status = "outstanding"
+retired_at_pin = ""
+why = "e329d8f: v1/Messages.hpp adds `kMaxTtl = 10` and `kMaxPeersPerGateway = 1024`; `PeerGateway` clamps received ttl to kMaxTtl and ignores new peers once mPeerTimeouts reaches the limit (existing peers still refresh). `Sessions` adds `kMaxOtherSessions = 1024` and ignores new sessions beyond it. link_audio Channels/Receivers/v1 Messages get analogous bounds (read diff for exact constants). Rust equivalents live in src/discovery/gateway.rs, peers.rs, src/link/sessions.rs and src/link_audio/{channels,receivers,messages}.rs. Local announcements still use ttl 5."
+impact = "A hostile or buggy peer on the network can currently announce huge lifetimes and unlimited fake peers or sessions, growing memory without bound and keeping dead entries alive. Upstream now caps both; applications would see steadier memory use under abuse and no change in normal operation."
+
+[[port]]
+id = "truncate-and-sanitize-peer-and-channel-names"
+title = "Limit peer and channel names on receive and cut them at character boundaries"
+upstream = ["8e3785e0d5f139f75bba4d8dc1c5e81951409ceb", "50c1f9946880e3bd659e281fa9c7d6157aa569ba"]
+rust = ["src/link_audio/payload.rs", "src/link_audio/messages.rs", "src/link_audio/api.rs", "src/link_audio/channels.rs"]
+risk = "wire-format"
+status = "outstanding"
+retired_at_pin = ""
+why = "8e3785e: link_audio/v1/Messages.hpp adds `truncateUtf8(s, maxBytes)` (step back over 0x80..0xBF continuation bytes before cutting) and `sanitizeReceivedName` (truncate to kMaxNameSize=256 bytes, replace bytes <0x20 and 0x7f with space); applied on decode in PeerInfo.hpp and ChannelAnnouncements.hpp (previously kMaxNameSize was only enforced on send). 50c1f99: LinkAudio.ipp / abl_link.cpp truncate names set through the API at UTF-8 boundaries instead of plain resize; docs say bytes, not characters. Rust: apply in src/link_audio/{payload,messages}.rs decoders and in the `LinkAudio` name/channel-name setters in api.rs. Decode-side only; wire layout unchanged but read-back values differ."
+impact = "Over-long names from other peers are currently accepted whole, and a name set through the API that exceeds the limit can be cut in the middle of a multi-byte character, producing invalid text for other peers and callbacks. Upstream now trims at character boundaries and replaces control characters on receive."
+
+[[port]]
+id = "range-check-received-time-and-beat-values"
+title = "Reject received timelines and start/stop states with absurdly large or zero-length values"
+upstream = ["735387403daae31846e586ce2f8e8927235319ba", "ca79a6d2994cb87a55d0cea0542ccf15662965c9"]
+rust = ["src/link/payload.rs", "src/link/tempo.rs", "src/link/beats.rs", "src/link/timeline.rs", "src/link/state.rs"]
+risk = "behavior"
+status = "outstanding"
+retired_at_pin = ""
+note = "ca79a6d checks the ArrangementTimeline timestamp, which only exists once the outstanding arrangement-sync item is ported; apply that part there or after it."
+why = "7353874: new link/SafeRange.hpp with `kMaxSafeMagnitude = 2^52` and `checkSafeMagnitude` (throws range_error). Applied on decode of Beats (beats.hpp), Timeline timeOrigin, StartStopState timestamp, and the host/ghost/previous-ghost time entries in PayloadEntries.hpp. `Tempo` decode now throws range_error if the beat duration is <= 0 microseconds. A thrown error causes the entry/message to be dropped. Rust: add equivalent checks to Decode impls in src/link/{beats,tempo,timeline,state,payload}.rs, keeping no_std for the core types, returning a decode error."
+impact = "A malformed packet carrying extreme times, beats or a zero tempo duration could today overflow arithmetic or divide by zero when combined with local values, handing garbage to the application. Upstream now rejects them on receive."
+
+[[port]]
+id = "prune-channel-timeouts-by-gateway-and-channel"
+title = "Keep a surviving audio channel's expiry when a peer changes identity"
+upstream = ["fd3cc12552995f16dd91109b4122fd02d8594f9f"]
+rust = ["src/link_audio/channels.rs"]
+risk = "behavior"
+status = "outstanding"
+retired_at_pin = ""
+why = "fd3cc12: in link_audio/Channels.hpp, pruning a peer erased mChannelTimeouts entries by channel id alone, which also removed the timeout of a surviving record for the same channel under a new node id on another gateway. Erase by (gateway, channel id) pair instead. Rust: check the equivalent timeout-erase in src/link_audio/channels.rs."
+impact = "When a peer changes its node identity while keeping its audio channels, a stale-record cleanup can remove the expiry of the live record, so that channel could linger after the peer disappears. Upstream fixed this; audio applications would see channel lists clear correctly."
+
 # ---------------------------------------------------------------------------
 # Commits seen and consciously parked. Kept so that coverage stays provable:
 # a commit nobody mentions is not deferred, it is deleted the moment the pin
@@ -653,3 +709,19 @@ reason = "Upstream CI clang-format tooling changes only"
 [[not_applicable]]
 upstream = ["40ca3702e73e6c4b7e64eb7bdd77ceee9db17332"]
 reason = "Upstream CI pwsh test runner exit-code fix only"
+
+[[not_applicable]]
+upstream = ["06ade802f371238122863c8ae89d4790d5b85200"]
+reason = "Upstream README link fix only"
+
+[[not_applicable]]
+upstream = ["8c9c15a65cb903e4706e3da81e9721c72498cb9c"]
+reason = "Replaces a function-local static buffer shared between instances with a per-instance member; the Rust port keeps no shared static audio buffer"
+
+[[not_applicable]]
+upstream = ["47b211fabb2a37d1be165efb351949930e40c4ed"]
+reason = "Upstream CMake UBSan option and CI job only"
+
+[[not_applicable]]
+upstream = ["f5c51981d3a5d6942b791462199289fbd3b83e76"]
+reason = "Null-pointer handling in the upstream C abl_link extension, which has no Rust counterpart"
