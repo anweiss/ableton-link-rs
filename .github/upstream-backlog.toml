@@ -37,8 +37,8 @@ schema_version = 1
 # the submodule pin, and the validator fails if this drifts from it.
 [watermark]
 pinned = "62c7f1f5af183ac3317b418a2bda226d57428097"
-upstream = "d24f3ed8c989ebb3620d10d2981ebde2e1169f80"
-commits_behind = 151
+upstream = "fd3cc12552995f16dd91109b4122fd02d8594f9f"
+commits_behind = 163
 
 # ---------------------------------------------------------------------------
 # Port items, in upstream ancestry order (oldest first). The port workflow
@@ -348,15 +348,26 @@ why = "Upstream `62c7f1f5af18` adds `link_audio::Channels`, a per-gateway regist
 impact = "No user-visible effect: this crate already tracks the audio channels announced by other peers. This entry only records that the upstream commit is accounted for."
 
 [[port]]
+id = "scope-audio-channels-and-receivers-to-the-current-session"
+title = "Only offer audio channels and receivers that belong to the current session"
+upstream = ["6b29431cb91a507d7ffe66f9f2f3b413c59d9057", "ac1632a3c75ea4f8f95cbaf3836ff0371d33f925"]
+rust = ["src/link_audio/api.rs", "src/link_audio/engine.rs", "src/link_audio/channels.rs"]
+risk = "behavior"
+status = "outstanding"
+retired_at_pin = ""
+why = "6b29431 builds the audio receiver set from discovery endpoints and prunes it to `mPeers.sessionPeers(mSessionId)`; ac1632a exposes only `uniqueSessionChannels(mSessionId)`, later sorted by peer name then channel name. In Rust, `LinkAudio::spawn_peer_sync` passes every discovered peer, whatever its session, to `AudioEngine::update_session_peers_at`, and `publish` in engine.rs appends channels of other sessions after the current ones. Filter the peer ids by the current session before pruning, and publish only current-session channels. Keep endpoints learned from discovery usable across a session switch, and fire the channels-changed callback when the switch changes the visible set. At upstream head `updateLinkAudio` also prunes channels of peers outside the session (related to `addb7dae3953`, still undecided)."
+impact = "After peers split into different sessions, an application can still be offered audio channels from a session it is not part of, and may keep sending to listeners there. Upstream only shows and serves the current session."
+
+[[port]]
 id = "arrangement-sync"
 title = "Share an arrangement timeline between peers so arrangement playback can be launched in sync"
-upstream = ["27949bc942ce613128f063903e5f93c692893084", "f32633f192756fe4e2f5747ddd8e6759c0d71794", "f7de5bdb60e20cbe97005a7660c40ddc29f9958a", "ec1196beb1b4d86e7425bd2ce83b7f77faa3c31e", "99c150d87f64beecf2fa83d6a7eb1d472359cd4f", "e5abc269a4ff17475db22aad69863d5cb0850904", "eefad799454b00d457cb94d0f161cd238c3c87e2", "b72fcdaaf020112df9a159f7c84a2d11556461b2", "84320bd63bfac831af4062247c841838cb8f2b16"]
+upstream = ["27949bc942ce613128f063903e5f93c692893084", "f32633f192756fe4e2f5747ddd8e6759c0d71794", "f7de5bdb60e20cbe97005a7660c40ddc29f9958a", "ec1196beb1b4d86e7425bd2ce83b7f77faa3c31e", "99c150d87f64beecf2fa83d6a7eb1d472359cd4f", "e5abc269a4ff17475db22aad69863d5cb0850904", "eefad799454b00d457cb94d0f161cd238c3c87e2", "b72fcdaaf020112df9a159f7c84a2d11556461b2", "84320bd63bfac831af4062247c841838cb8f2b16", "ca79a6d2994cb87a55d0cea0542ccf15662965c9"]
 rust = ["src/link/state.rs", "src/link/payload.rs", "src/link/node.rs", "src/link/controller.rs", "src/link/safe_rt_session_state.rs", "src/discovery/peers.rs", "src/lib.rs", "src/link/mod.rs", "src/link_audio/api.rs"]
 risk = "wire-format"
 status = "outstanding"
 retired_at_pin = ""
 blocked_on = "Mixed-peer transport ordering needs an interoperable design. The upstream controller at `84320bd` keeps one transport timestamp: a late joiner that receives a newer Classic command first ignores an older arrangement-authorized command, even when both valid advertisements are repeated. Verify both delivery orders and origin agreement across distinct clock transforms before re-porting (#214)."
-note = "The original port (#227) and follow-up (#232) remain the implementation reference. The independently compiled upstream wire fixture and fixed bytes at `21e73ab`, documented in `docs/development.md` at that revision, still resolve the encoding question in #223."
+note = "The original port (#227) and follow-up (#232) remain the implementation reference. The independently compiled upstream wire fixture and fixed bytes at `21e73ab`, documented in `docs/development.md` at that revision, still resolve the encoding question in #223. ca79a6d also belongs here: decoding an arrangement timeline must reject a timestamp whose magnitude exceeds 2^52."
 why = "Upstream adds arrangement sync as an optional Link feature. 27949bc adds include/ableton/link/ArrangementTimeline.hpp: `ArrangementTimeline` (peer-state payload key `'artl'` = 0x6172746c; wire body is the tuple Beats beatOrigin, Beats launchBeats, microseconds timestamp, encoded as three i64 big-endian like Timeline), plus `ClientArrangementTimeline` (beatOrigin, launchTime, timestamp) and `ApiArrangementTimeline` (beatOrigin, launchTime). f32633f adds an arrangement timeline to `SessionState` and `ClientState` (Controller.hpp, SessionState.hpp). f7de5bd adds `NodeState::arrangementTimeline` (std::optional) and `OptionalArrangementTimelineEntry`, appended as the fourth payload entry after Timeline, SessionMembership, StartStopState; the entry is emitted only when set (size 0 otherwise) and parsed when present, and NodeState equality includes it. ec1196b adds `Controller::enableArrangementSync`. 99c150d handles client-supplied arrangement timelines in Controller; e5abc26 passes the arrangement timeline from `Peers` (PeerState.hpp, Peers.hpp) to the Controller; eefad79 applies timelines received from the network; b72fcda keeps beat times continuous when sync is disabled (SessionState.hpp gains conversion logic, large new tests in tst_Controller.cpp and tst_SessionState.cpp). 84320bd exposes it in the Link API (Link.hpp, Link.ipp, LinkAudio.ipp), including `isArrangementSyncEnabled`/`enableArrangementSync`, `timeForArrangementIsPlaying` and `setArrangementBeatAtTime`, and in LinkAudio.ipp routes sink commit and source `beginBeats`/`endBeats` through the new `sessionTimelineBeatAtLocalBeat` / `localBeatAtGlobalBeat` helpers so buffer beat times are expressed on the shared timeline. Note the transport asymmetry in eefad79's `startStopCarriesArrangement`: a peer with arrangement sync enabled adopts a start/stop only when the message also carries an arrangement timeline whose timestamp is at least the start/stop timestamp, so start/stop from a non-arrangement peer is ignored by arrangement peers while the reverse direction still propagates. Rust: add the arrangement timeline types to the no_std core (src/link/state.rs or a new no_std module), add an optional `artl` payload entry in src/link/payload.rs / src/link/node.rs (encode only when set; unknown/absent must stay interoperable with peers lacking it, and the existing payload ordering must not change), thread it through peers and the controller, and carry the client arrangement timeline on the accepted-state path in src/link/safe_rt_session_state.rs (`RtClientState` currently carries only timeline, session id and start/stop state; upstream's pre-arrangement `RtClientState` also carried `timelineTimestamp` and `startStopStateTimestamp`, which this port deliberately removed along with the local-modification grace period — see docs/migration.md, so b72fcda's `arrangementTimelineTimestamp` and grace-period mirroring must not be reintroduced). Adapt b72fcda instead: port its generation-stamp mechanism (an arrangement generation counter on the shared client state, a stamp stored beside each arrangement, validity defined as stamp equal to counter, disabling arrangement sync bumping the counter) and its lazy beat-origin fold on read (`resolve` subtracts a stale arrangement's `beat_origin` back out of the timeline and drops the arrangement, so the same origin is never folded twice), applying the fold at this port's accepted-state capture/publication points rather than through upstream's grace-period refresh timing. Also update the arrangement-aware audio beat conversions in src/link_audio/api.rs (`begin_beats`/`end_beats` and the sink commit path, which today map buffer beats directly off the session timeline), and add the public enable/query/commit API on BasicLink (src/lib.rs, src/link/mod.rs) and LinkAudio. Read the full diffs of all nine commits first; they must land together as one concern. Wire-format change: state in the PR which upstream encoder was matched. Keep README and docs/api.md updated since this is new public API. 5907ce3 (tests only), 2701a82 (LinkHut example) and 4beafa4 (C API) are filed as not-applicable."
 impact = "Newer Ableton Link releases let peers share an arrangement timeline so that arrangement-based software can start playback at the same moment. This crate neither sends nor understands that information, so it ignores arrangement launches from such peers and cannot launch one itself. It also cannot start or stop peers that have arrangement sync turned on, because those peers only follow a start or stop that arrives with an arrangement timeline; their start and stop changes still reach this crate. Applications gain the feature once it is ported."
 
@@ -408,6 +419,72 @@ note = "Managed discovery preserves an IPv6-only audio observation through admis
 why = "a667e82 makes measurement fail normally instead of throwing an uncaught address-cast error when an IPv4 gateway cannot use an IPv6 endpoint. d24f3ed ignores an IPv6 audio announcement on an IPv4 interface before touching the receiver map. Rust currently collapses that announcement to `None`, which peer sync interprets as withdrawing the last usable endpoint. Carry the distinction only in the internal decode, observation and merge path; resolve an ignored announcement to the previously published endpoint before making a peer change. Keep the public `Option<SocketAddrV4>` fields on `PeerStateMessageType` and `PeerState`. Cover IPv4 announcement followed by IPv6 (existing receiver retained, no `PeerStateChange::AudioEndpoint` or endpoint callback) and then a genuine withdrawal (receiver removed and change reported). This touches the decoder, not the wire layout or encoder."
 impact = "A peer announcing an address of the wrong IP family could make upstream throw an uncaught error. This crate should simply fail that measurement or ignore that audio endpoint, and in particular keep using an address the peer announced earlier instead of treating the odd announcement as the peer going away, so one odd peer cannot disrupt a session."
 
+[[port]]
+id = "linkaudio-channel-lifecycle-and-sink-basics"
+title = "Audio channel departure, expiry, naming, sending and change notification"
+upstream = ["3b9f0a9cc5cd28d8cdeb23aa15d7eb5724cc1510", "7af8c24c25aa207820d8a88aee28cd6eaf9253ea", "94d21f025f3752ea4ea91c6d7ecf39d93aa37eac", "25836a0d4469a25e620b773df252690ccb84873d", "877aedbbeaa66c01bb03e54018bc69c62443db34", "be19bcbe97812ae79a8784d8b8dc64be1c6bca65"]
+rust = ["src/link_audio/api.rs", "src/link_audio/engine.rs", "src/link_audio/channels.rs", "src/link_audio/payload.rs", "src/link_audio/sink.rs"]
+risk = "wire-format"
+status = "retired"
+retired_at_pin = "62c7f1f5af183ac3317b418a2bda226d57428097"
+why = "Re-triaged against the current tree and already present: `ChannelByes` payload and `CHANNEL_BYES` handling, `Channels::channels_left` and `prune_expired`, `set_peer_name`, sinks with their processing task, and `set_channels_changed_callback`. No Rust change. Hardening added upstream later is tracked by its own items."
+impact = "No user-visible effect: this crate already provides these audio features. This entry only records that the upstream commits are accounted for."
+
+[[port]]
+id = "reject-peer-endpoints-on-another-address"
+title = "URGENT: Ignore peers that advertise an address other than the one they send from"
+upstream = ["aa5e1e2fa46aa22501258eb6d54a5f331f4163b1"]
+rust = ["src/discovery/messenger.rs", "src/link/measurement.rs"]
+risk = "behavior"
+status = "outstanding"
+retired_at_pin = ""
+why = "Upstream drops an alive or response message unless the measurement endpoint address, and the audio endpoint address if present, equal the datagram source address (scope id ignored, port not compared). Apply the same in `decode_peer_state` or its callers in messenger.rs, on every receive path including the standalone one. Preserve handling of absent endpoints and the ignored IPv6 audio announcement. Check that this crate's own advertised addresses (`advertise_endpoint_for`, the per-interface responder, ESP-IDF station) always match the sending source. Upstream also ignores a pong not from the measured endpoint; `dispatch_pong` already routes by source address, so that half is satisfied."
+impact = "Any host on the local network can currently announce a peer whose timing or audio address points at a third machine, making this crate send traffic there. Upstream now ignores such announcements."
+
+[[port]]
+id = "linkaudio-require-discovered-sender"
+title = "URGENT: Accept audio messages only from peers found through discovery"
+upstream = ["ddd9cbda3caeda3b69369103cdc0b9adead1ec1f"]
+rust = ["src/link_audio/engine.rs"]
+risk = "behavior"
+status = "outstanding"
+retired_at_pin = ""
+why = "Upstream requires header node id and source endpoint to match a receiver learned from discovery before handling channel byes, channel requests, stop requests and audio buffers. In engine.rs `handle_message`, only `receive_announcement` checks, and only the endpoint; `receive_channel_byes`, `receive_channel_request`, `receive_channel_stop_request` and `receive_audio_buffer` accept any sender. Gate those four on `state.peers` matching both `peer_id` and `endpoint`."
+impact = "A host that is not part of the session can currently inject audio, remove channels, or start and stop audio streams by sending forged packets."
+
+[[port]]
+id = "bound-peer-lifetimes-and-tables"
+title = "URGENT: Limit how long and how many peers, sessions and channels are remembered"
+upstream = ["e329d8f21ea2e94c51448e3901d3fc5db1f2c672"]
+rust = ["src/discovery/messenger.rs", "src/discovery/peers.rs", "src/link/sessions.rs", "src/link_audio/channels.rs", "src/link_audio/receivers.rs"]
+risk = "behavior"
+status = "outstanding"
+retired_at_pin = ""
+why = "Upstream clamps received ttl to 10 s for discovery peers and audio receivers, caps peers per gateway at 1024 (known peers may still refresh), caps other sessions at 1024 (no measurement launched beyond it) and caps channel records at 1024. Rust uses the header ttl unclamped, up to 255 s, and `peers`, `other_sessions` and `Channels` are unbounded. Bound measurement route hints in messenger.rs too."
+impact = "A faulty or hostile host can fill memory and trigger unlimited timing measurements by announcing endless fake peers, and make them linger for minutes. Upstream now caps both."
+
+[[port]]
+id = "sanitize-received-audio-names"
+title = "Shorten and clean up peer and channel names received from the network"
+upstream = ["8e3785e0d5f139f75bba4d8dc1c5e81951409ceb"]
+rust = ["src/link_audio/payload.rs"]
+risk = "wire-format"
+status = "outstanding"
+retired_at_pin = ""
+why = "Upstream applies `sanitizeReceivedName` while decoding `PeerInfo` and `ChannelAnnouncement`: truncate to 256 bytes on a UTF-8 boundary, then replace bytes below 0x20 and 0x7f with spaces. Rust decoders call `read_string` and keep the result as is; reuse `truncate_name` and add the control-character replacement. Decode only; encoders unchanged."
+impact = "Another peer can hand an application very long names or names containing control characters, which can garble terminals, logs and user interfaces."
+
+[[port]]
+id = "range-check-received-time-and-beat-values"
+title = "URGENT: Reject absurd tempo, time and beat values received from the network"
+upstream = ["735387403daae31846e586ce2f8e8927235319ba"]
+rust = ["src/link/beats.rs", "src/link/tempo.rs", "src/link/timeline.rs", "src/link/state.rs", "src/link/payload.rs"]
+risk = "wire-format"
+status = "outstanding"
+retired_at_pin = ""
+why = "New upstream SafeRange.hpp rejects magnitudes above 2^52 when decoding Beats, the timeline time origin, the start/stop timestamp, HostTime, GHostTime and PrevGHostTime, and rejects a tempo with non-positive microseconds per beat. Rust decoders accept any i64. Reject at decode so the whole payload is dropped, keeping `no_std` support in the core modules; encoding and layout are unchanged."
+impact = "A malformed or hostile message can carry values that overflow timing calculations or give a meaningless tempo, handing applications garbage beat positions. Upstream now discards such messages."
+
 # ---------------------------------------------------------------------------
 # Commits seen and consciously parked. Kept so that coverage stays provable:
 # a commit nobody mentions is not deferred, it is deleted the moment the pin
@@ -416,16 +493,7 @@ impact = "A peer announcing an address of the wrong IP family could make upstrea
 
 [[undecided]]
 upstream = [
-  "6b29431cb91a",
-  "3b9f0a9cc5cd",
-  "7af8c24c25aa",
-  "94d21f025f37",
-  "25836a0d4469",
-  "9a566c7fc1f3",
   "3ac04a216704",
-  "877aedbbeaa6",
-  "be19bcbe9781",
-  "ac1632a3c75e",
   "f92b9ebc6d30",
   "9bd1ceb6a84d",
   "7696750ae5bd",
@@ -480,11 +548,35 @@ upstream = [
   "d8a47ba239f6",
 ]
 note = """
-These commits predate `src/link_audio/` landing in PR #70 and need re-triage against the current implementation. The foundational session/channel-discovery commits are covered by the retired item above; `dfc04253b0ce` is not applicable. This run retired only `fcaefc6d3bec` into `disable-linkaudio-when-link-is-disabled`, with the lifecycle, contention and engine-admission changes described there. `addb7dae3953` remains undecided: Rust prunes disconnected peers, but peer sync still includes discovered peers from other sessions, so a session switch does not yet match upstream's `sessionPeers(mSessionId)` pruning. `eefe514d1846` is already owned by the retired thread-priority item, which outranks this block. Channel discovery, sink/source processors, buffering, codecs and the abl_link C extension work remain pending re-triage.
+These commits predate `src/link_audio/` landing in PR #70 and need re-triage against the current implementation. The foundational session/channel-discovery commits are covered by the retired item above; `dfc04253b0ce` is not applicable. This run retired only `fcaefc6d3bec` into `disable-linkaudio-when-link-is-disabled`, with the lifecycle, contention and engine-admission changes described there. `addb7dae3953` remains undecided: Rust prunes disconnected peers, but peer sync still includes discovered peers from other sessions, so a session switch does not yet match upstream's `sessionPeers(mSessionId)` pruning. `eefe514d1846` is already owned by the retired thread-priority item, which outranks this block. Channel discovery, sink/source processors, buffering, codecs and the abl_link C extension work remain pending re-triage. `3ac04a216704` adds a public call to run a function on the Link thread, still present upstream with no Rust equivalent; the open question is whether this crate should expose its owned IO thread that way.
 """
 
 # Confined to deliberately-not-ported paths (ASIO, ESP32 platform, C++
 # build/CI/examples, clang-tidy config, or the abl_link C API).
+
+[[not_applicable]]
+upstream = ["9a566c7fc1f358817fec772f532e78f5cbff945d"]
+reason = "Adds a C++ mutex wrapper utility; the standard library Mutex already serves this"
+
+[[not_applicable]]
+upstream = ["06ade802f371238122863c8ae89d4790d5b85200", "47b211fabb2a37d1be165efb351949930e40c4ed"]
+reason = "Upstream README link fix, and a CMake sanitizer option with its CI job"
+
+[[not_applicable]]
+upstream = ["8c9c15a65cb903e4706e3da81e9721c72498cb9c"]
+reason = "Removes a static receive buffer shared between instances; Rust decodes each audio buffer into an owned local value"
+
+[[not_applicable]]
+upstream = ["50c1f9946880e3bd659e281fa9c7d6157aa569ba"]
+reason = "UTF-8 boundary truncation of API names is already done by truncate_name in the Rust port; the rest is C API and C++ documentation"
+
+[[not_applicable]]
+upstream = ["f5c51981d3a5d6942b791462199289fbd3b83e76"]
+reason = "Null name pointer handling in the abl_link C API, which is not ported"
+
+[[not_applicable]]
+upstream = ["fd3cc12552995f16dd91109b4122fd02d8594f9f"]
+reason = "Fixes pruning of a separate channel timeout list; Rust stores the expiry inside each channel record, so it cannot be removed separately"
 
 [[not_applicable]]
 upstream = ["4c0893746cd1"]
